@@ -3,6 +3,8 @@
  * endpoint that answers with the simulated provider's own count of the request, and no key is read. The count path is
  * the exact path for a Claude model, which has no public tokenizer.
  */
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Api, Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -74,12 +76,14 @@ async function countSession(
 		sim?: Record<string, unknown>;
 		payload?: (context: TranscriptContext, index: number) => Record<string, unknown>;
 		window?: number;
+		tempDir?: string;
 	} = {},
 ): Promise<{ s: ExactSession; calls: CountCall[] }> {
 	const calls: CountCall[] = [];
 	let s: ExactSession | undefined;
 	s = await exactSession(MODEL, {
 		window: options.window ?? 200_000,
+		...(options.tempDir ? { tempDir: options.tempDir } : {}),
 		count: (text) => Math.ceil(text.length / 4),
 		engine: {
 			countApiTarget: (key: string) => (key === KEY ? TARGET : undefined),
@@ -144,9 +148,11 @@ describe("0.9.0: Claude's count_tokens, simulated", () => {
 	});
 
 	it("offline (PI_OFFLINE): no count call, and each sample is judged as with the count API off", async () => {
-		// A provider that keeps only its limit: the fallback rules detect it, the same way in both sessions.
+		// A provider that keeps only its limit: the fallback rules detect it, the same way in both sessions. Both run in
+		// one working folder, whose path is in the system prompt, so their counts match token for token.
 		const sim = { silentLimit: 7_000, silentReport: "remainder" };
-		const offline = await countSession({ engine: { env: { PI_OFFLINE: "1" } }, sim });
+		const tempDir = join(tmpdir(), "pi-count-api-offline");
+		const offline = await countSession({ engine: { env: { PI_OFFLINE: "1" } }, sim, tempDir });
 		await work(offline.s, 5);
 		expect(offline.calls).toEqual([]);
 		expect(offline.s.stats.countApi.skipped.offline).toBeGreaterThan(0);
@@ -154,7 +160,7 @@ describe("0.9.0: Claude's count_tokens, simulated", () => {
 		const judged = (lines: string[]) => lines.filter((l) => l.includes("silent truncation"));
 		expect(judged(offline.s.lines).length).toBeGreaterThan(0);
 		await endExactSessions();
-		const off = await countSession({ engine: { countApi: "off" }, sim });
+		const off = await countSession({ engine: { countApi: "off" }, sim, tempDir });
 		await work(off.s, 5);
 		expect(judged(offline.s.lines)).toEqual(judged(off.s.lines));
 	});

@@ -63,6 +63,11 @@ export async function exactSession(
 		tools?: Array<(pi: ExtensionAPI) => void>;
 		/** Collects the UI's notices (the doctor's output among them). */
 		notices?: string[];
+		/**
+		 * The session's working folder, in place of a random one. Its path is in the system prompt, so two sessions whose
+		 * counts are compared must share it.
+		 */
+		tempDir?: string;
 	} = {},
 ): Promise<ExactSession> {
 	const stats = newStats();
@@ -70,6 +75,7 @@ export async function exactSession(
 	const reports: string[] = [];
 	const dir = mkdtempSync(join(tmpdir(), "penpi-tokenizers-"));
 	const harness = await createHarness({
+		...(options.tempDir ? { tempDir: options.tempDir } : {}),
 		models: [{ id: modelId, contextWindow: options.window ?? 32_000, maxTokens: 4_000 }],
 		settings: { compaction: { enabled: false } },
 		extensionFactories: [
