@@ -39,6 +39,21 @@ die() {
 	exit 2
 }
 
+esc="$(printf '\033')"
+# A log's failures for the bundle: the failing tests and checks, and under each FAIL its first error line. Vitest
+# colours its FAIL markers, so the colours come out first.
+failures() {
+	sed -e "s/$esc\[[0-9;]*m//g" "$1" 2>/dev/null | awk '
+		/^ *(FAIL|×) |^not ok / { sub(/^ */, ""); print "    " $0; if (++n >= 12) exit; want = /^ *FAIL /; next }
+		want && /Error: / { sub(/^ */, ""); print "      " $0; want = 0 }
+	'
+}
+# --failures <log>: print what the bundle shows of a log's failures, and stop (for its test).
+if [ "${1:-}" = --failures ]; then
+	failures "$2"
+	exit 0
+fi
+
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root" || die "cannot enter the checkout"
 
@@ -222,13 +237,11 @@ host_short="${host%%.*}"
 [ ${#user} -ge 3 ] || user=""
 [ ${#host} -ge 3 ] || host=""
 [ ${#host_short} -ge 3 ] || host_short=""
-esc="$(printf '\033')"
 # Terminal colours out; home paths, the checkout's path, the temp folder, user and host names, as placeholders.
 scrub() {
 	sed -e "s/$esc\[[0-9;]*m//g" -e "s|$work|<temp>|g" -e "s|$out|<out>|g" -e "s|$root|<checkout>|g" -e "s|$HOME|~|g" \
 		${user:+-e "s|$user|<user>|g"} ${host:+-e "s|$host|<host>|g"} ${host_short:+-e "s|$host_short|<host>|g"}
 }
-failures() { grep -aE '^ *(FAIL|×) |^not ok |AssertionError' "$1" 2>/dev/null | head -12 | sed -e 's/^ *//' -e 's/^/    /'; }
 {
 	echo "# PENpi heavy local run"
 	echo
