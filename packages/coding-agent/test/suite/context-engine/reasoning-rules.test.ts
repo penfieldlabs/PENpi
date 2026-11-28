@@ -125,6 +125,94 @@ describe("0.9.0: reasoning rules, against the templates they were read from", ()
 	});
 });
 
+/**
+ * The boundaries the engine models (exact.ts reasoningDropped and exactRequest), per template, on Pi-shaped requests:
+ * - **loop:** one user message, three tool-call turns with reasoning: no template drops reasoning inside a tool loop;
+ * - **steer:** a user message inside a tool loop, no final answer before it: "drop" stops there, the after-final rules
+ *   move nothing;
+ * - **image:** a tool result with an image, as Pi's openai-completions converter sends it (a tool message, then a user
+ *   message holding the image): most "drop" templates stop there, so the engine takes it as a boundary.
+ */
+const SHAPES: Record<string, { msgs: Msg[]; marks: string[] }> = {
+	loop: {
+		msgs: [
+			A[0],
+			A[1],
+			assistant("TA", "RSNA", { id: "call00001", args: { path: "a.txt" } }),
+			tool("call00001", "OA"),
+			assistant("TB", "RSNB", { id: "call00002", args: { path: "b.txt" } }),
+			tool("call00002", "OB"),
+			assistant("TC", "RSNC", { id: "call00003", args: { path: "c.txt" } }),
+			tool("call00003", "OC"),
+		],
+		marks: ["RSNA", "RSNB", "RSNC"],
+	},
+	steer: {
+		msgs: [
+			A[0],
+			A[1],
+			assistant("TA", "RSNA", { id: "call00001", args: { path: "a.txt" } }),
+			tool("call00001", "OA"),
+			{ role: "user", content: "USERTWO" },
+			assistant("TC", "RSNC", { id: "call00002", args: { path: "c.txt" } }),
+			tool("call00002", "OC"),
+		],
+		marks: ["RSNA", "RSNC"],
+	},
+	image: {
+		msgs: [
+			A[0],
+			A[1],
+			assistant("TA", "RSNA", { id: "call00001", args: { path: "a.txt" } }),
+			tool("call00001", "(see attached image)"),
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "Attached image(s) from tool result:" },
+					{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+				],
+			},
+			assistant("TC", "RSNC", { id: "call00002", args: { path: "c.txt" } }),
+			tool("call00002", "OC"),
+		],
+		marks: ["RSNA", "RSNC"],
+	},
+};
+/** The "drop" templates whose boundary is a typed user message only: an image's user message doesn't move it. */
+const IMAGE_KEEPS_REASONING = new Set([
+	"Qwen/Qwen3-235B-A22B-Thinking-2507",
+	"Qwen/Qwen3-32B",
+	"inclusionAI/Ling-2.6-flash",
+]);
+
+/** Which marks a template renders for a shape ("AC", "-C", ...). */
+function rendered(template: string, shape: keyof typeof SHAPES): string {
+	const { msgs, marks } = SHAPES[shape];
+	let out: string;
+	try {
+		out = render(template, msgs);
+	} catch (error) {
+		if (!/Cannot pass both content and thinking/.test((error as Error).message)) throw error;
+		out = render(template, thinkingOnly(msgs));
+	}
+	return marks.map((m) => (out.includes(m) ? m.slice(3) : "-")).join("");
+}
+
+describe("0.9.0: the boundaries the engine models, per template: a tool loop, a steer, an image tool result", () => {
+	for (const pinned of REASONING_RULES)
+		for (const t of pinned.templates) {
+			const template = cachedTemplate(t);
+			it.skipIf(template === undefined)(`${t.repo} ("${pinned.rule}")`, () => {
+				const none = pinned.rule === "none";
+				expect(rendered(template!, "loop"), "loop").toBe(none ? "---" : "ABC");
+				expect(rendered(template!, "steer"), "steer").toBe(none ? "--" : pinned.rule === "drop" ? "-C" : "AC");
+				const image = rendered(template!, "image");
+				if (pinned.rule === "drop") expect(image, "image").toBe(IMAGE_KEEPS_REASONING.has(t.repo) ? "AC" : "-C");
+				else expect(image, "image").toBe(none ? "--" : "AC");
+			});
+		}
+});
+
 describe("0.9.0: the absolute bound's premise, per template: user and tool-result text rendered whole, trimmed at most", () => {
 	const write = "x".repeat(4_000);
 	const longTool = `LONGTOOLRESULT\n${"\n".repeat(2_000)}`;

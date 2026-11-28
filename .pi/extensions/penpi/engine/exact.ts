@@ -110,9 +110,11 @@ export interface ExactRequest {
 	/** The absolute bound's text count, and the band, of the whole request. */
 	text: number;
 	band: number;
-	/** Of the append (the messages after the previous request's): how many send anything, and their band. */
+	/** Of the append (the messages after the previous request's): how many send anything, their band, and their size. */
 	appendedMessages: number;
 	appendedBand: number;
+	/** The append's own exact tokens (raw), what its band is judged against: its delta can be negative at a boundary. */
+	appendedRaw: number;
 	/** The append carries an image, whose cost the provider prices by its own rule. */
 	appendedImages: boolean;
 	/** The append's tool calls and their arguments, for a template's tokens around them (TemplateTokens). */
@@ -144,12 +146,13 @@ export function exactRequest(
 	parts: ExactParts[],
 	previous: number | undefined,
 	rule: ReasoningRule | undefined,
+	imageTurns = false,
 ): ExactRequest {
 	const role = (i: number) => (sent[i] as { role: string }).role;
 	let lastUser = -1;
 	let lastFinal = -1;
 	for (let i = 0; i < sent.length; i++) {
-		if (role(i) === "user" && parts[i].tokens > 0) lastUser = i;
+		if (dropBoundary(sent[i], parts[i], imageTurns)) lastUser = i;
 		if (role(i) === "assistant" && parts[i].tokens > 0 && !parts[i].calls) lastFinal = i;
 	}
 	let rendered = 0;
@@ -174,6 +177,7 @@ export function exactRequest(
 	}
 	let appendedMessages = 0;
 	let appendedBand = 0;
+	let appendedRaw = 0;
 	let appendedImages = false;
 	let appendedCalls = 0;
 	let appendedArguments = 0;
@@ -187,6 +191,7 @@ export function exactRequest(
 			if (parts[i].tokens === 0) continue;
 			appendedMessages++;
 			appendedBand += parts[i].band;
+			appendedRaw += parts[i].raw;
 			appendedCallTokens += parts[i].callTokens ?? 0;
 			if (role(i) === "system") appendedSystem = true;
 			if (parts[i].images) appendedImages = true;
@@ -210,6 +215,7 @@ export function exactRequest(
 		band,
 		appendedMessages,
 		appendedBand,
+		appendedRaw,
 		appendedImages,
 		appendedCalls,
 		appendedArguments,
@@ -217,6 +223,71 @@ export function exactRequest(
 		appendedSystem,
 		...(fallback ? { fallback } : {}),
 	};
+}
+
+/** Whether a message's content holds an image. */
+function hasImage(message: AgentMessage): boolean {
+	const c = (message as { content?: unknown }).content;
+	return Array.isArray(c) && (c as Array<{ type: string }>).some((b) => b.type === "image");
+}
+
+/**
+ * A "drop" template's boundary: a user message (a steer in a tool loop included), and on openai-completions
+ * (`imageTurns`) a tool result with an image, which Pi's converter sends as a tool message and then a user message
+ * holding the image.
+ */
+function dropBoundary(
+	message: AgentMessage,
+	parts: { tokens: number; images?: boolean },
+	imageTurns: boolean,
+): boolean {
+	const role = (message as { role: string }).role;
+	if (parts.tokens === 0) return false;
+	return role === "user" || (imageTurns && role === "toolResult" && (parts.images === true || hasImage(message)));
+}
+
+/**
+ * Whether a request's template stops rendering reasoning that the previous request's rendered: an earlier assistant
+ * turn (before `previous`, the previous request's length) that the new boundary puts on the dropped side. "drop" drops
+ * reasoning before the last user message, "after-final" up to the last final answer, and "after-final-text" a tool-call
+ * turn's text with it. The provider's count then falls by what was dropped, which an append's own growth can't show.
+ */
+export function reasoningDropped(
+	sent: AgentMessage[],
+	previous: number,
+	rule: ReasoningRule | undefined,
+	partsOf: (message: AgentMessage) => { tokens: number; reasoning: number; asText?: number },
+	imageTurns = false,
+): boolean {
+	if (rule !== "drop" && rule !== "after-final" && rule !== "after-final-text") return false;
+	const calls = (m: AgentMessage) =>
+		Array.isArray((m as { content?: unknown }).content) &&
+		(m as { content: Array<{ type: string }> }).content.some((b) => b.type === "toolCall");
+	const boundary = (end: number) => {
+		let at = -1;
+		for (let i = 0; i < end; i++) {
+			const m = sent[i] as { role: string };
+			if (partsOf(sent[i]).tokens === 0) continue;
+			if (
+				rule === "drop"
+					? dropBoundary(sent[i], { ...partsOf(sent[i]), images: hasImage(sent[i]) }, imageTurns)
+					: m.role === "assistant" && !calls(sent[i])
+			)
+				at = i;
+		}
+		return at;
+	};
+	const before = boundary(previous);
+	const now = boundary(sent.length);
+	// "drop" takes turns before its boundary; the after-final rules take the final answer's own turn too.
+	const dropped = (i: number, at: number) => (rule === "drop" ? i < at : i <= at);
+	for (let i = 0; i < previous; i++) {
+		if ((sent[i] as { role: string }).role !== "assistant" || !dropped(i, now) || dropped(i, before)) continue;
+		const p = partsOf(sent[i]);
+		if (p.reasoning - (p.asText ?? 0) > 0) return true;
+		if (rule === "after-final-text" && calls(sent[i]) && p.tokens > 0) return true;
+	}
+	return false;
 }
 
 /** The handler waits at least this long for counts, or as long as the misses should take if longer. */
@@ -248,6 +319,8 @@ export interface ExactApi {
 	files: () => TokenizerFiles;
 	/** The counting path in force, for the doctor and tests. */
 	path: () => { path: "exact" | "fallback" | "pending"; entry: string | null; reason: string | null };
+	/** The selected model's pinned reasoning rule, whatever path counts it (undefined: not pinned, or no model yet). */
+	rule: () => ReasoningRule | undefined;
 }
 
 function isTruthy(value: string | undefined): boolean {
@@ -350,8 +423,10 @@ export function installExact(core: EngineCore): void {
 		const model = ctx.model;
 		const id = model ? `${model.provider}/${model.id}` : "?";
 		if (selected?.model === id) return;
+		// The model's reasoning rule holds whatever counts it: the fallback rules need it too (reasoningDropped).
+		const ruleOf = () => opts.exactModels?.[id]?.reasoning ?? (model ? pinnedRule(model.id)?.rule : undefined);
 		if (mode === "estimate") {
-			selected = { model: id, reason: "turned off" };
+			selected = { model: id, reason: "turned off", reasoning: ruleOf() };
 			counter.end();
 			fallback(id, "turned off");
 			return;
@@ -365,7 +440,7 @@ export function installExact(core: EngineCore): void {
 				: { status: "none" as const };
 		const entry = cls.entry ? tokenizerEntry(cls.entry) : undefined;
 		if (!entry || (cls.status !== "exact" && cls.status !== "assumed")) {
-			selected = { model: id, reason: "no public tokenizer" };
+			selected = { model: id, reason: "no public tokenizer", reasoning: ruleOf() };
 			// A switch to a model with no tokenizer frees the old one.
 			counter.end();
 			fallback(id, "no public tokenizer");
@@ -626,6 +701,7 @@ export function installExact(core: EngineCore): void {
 		},
 		counter,
 		files,
+		rule: () => selected?.reasoning,
 		path: () => {
 			if (!selected) return { path: "pending", entry: null, reason: null };
 			if (ready()) return { path: "exact", entry: selected.entry!.id, reason: null };

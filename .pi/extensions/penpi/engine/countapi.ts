@@ -552,6 +552,7 @@ export function installCountApi(core: EngineCore): void {
 				band: 0,
 				appendedMessages: counts.messages,
 				appendedBand: 0,
+				appendedRaw: 0,
 				// Claude counts images as it bills them. Gemini 4 counts them above billed, by an amount not yet shown to be
 				// the same in every count of an image: any image in the request makes it a fallback sample there.
 				appendedImages: false,

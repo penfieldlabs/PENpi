@@ -315,16 +315,15 @@ export function installDetector(core: EngineCore): void {
 		const skipGrowth =
 			exactDelta === undefined
 				? undefined
-				: !counted &&
-						ex.appendedCallTokens > 0 &&
-						ex.appendedCallTokens > EXACT_CALL_SHARE * Math.max(exactDelta, 0)
-					? `tool calls of ${ex.appendedCallTokens} exact tokens in an append of ${exactDelta}, over ${Math.round(EXACT_CALL_SHARE * 100)}%: a server renders them its own way`
+				: !counted && ex.appendedCallTokens > 0 && ex.appendedCallTokens > EXACT_CALL_SHARE * ex.appendedRaw
+					? `tool calls of ${ex.appendedCallTokens} exact tokens in an append of ${ex.appendedRaw}, over ${Math.round(EXACT_CALL_SHARE * 100)}%: a server renders them its own way`
 					: ex.appendedSystem
 						? "a change to the tool list or the system prompt in the append"
 						: undefined;
 		const fallback = ex.fallback;
-		const judged =
-			exactDelta !== undefined && !fallback && !skipGrowth && ex.appendedBand <= 0.25 * Math.max(exactDelta, 0);
+		// The band and the calls' share are judged against the append's own size, not its delta: at a template's boundary
+		// the delta can be negative (reasoning it stops rendering), and exact growth judges that correctly.
+		const judged = exactDelta !== undefined && !fallback && !skipGrowth && ex.appendedBand <= 0.25 * ex.appendedRaw;
 		// A count API's totals check is two-sided, so a generation with a constant excess never sets the gate. Gemini's
 		// signed calls in the history bill above the count. (A Gemini request with an image is a fallback sample.)
 		const totals = counted
@@ -501,6 +500,11 @@ export function installDetector(core: EngineCore): void {
 			// D24: a router (OpenRouter) moved the model to another upstream provider, which counts the same request
 			// differently, and that provider served nothing since the last cut: nothing to judge this sample against.
 			marginal = true;
+		} else if (sent.reasoningDropped && !exactPath) {
+			// 0.9.0: the template stopped rendering earlier turns' reasoning here, so the provider's count fell by it:
+			// this append's growth says nothing. Not judged, and, as after a length stop, it can't clear evidence.
+			marginal = true;
+			log("reasoning the template no longer renders left the request: its growth is not judged");
 		} else if (exactPath) {
 			if (exact.suspect) {
 				suspect = exact.suspect;
@@ -586,7 +590,15 @@ export function installDetector(core: EngineCore): void {
 			opts.silentMarginalPair &&
 			completesMarginalPair("marginal", state.suspects.filter(inSpan).length, marginals.length);
 		if (pairs) suspect = short;
-		if (!suspect && !sent.afterLengthStop && !switched && prev && prev.seq === sent.seq - 1 && sent.appendOnly)
+		if (
+			!suspect &&
+			!sent.afterLengthStop &&
+			!sent.reasoningDropped &&
+			!switched &&
+			prev &&
+			prev.seq === sent.seq - 1 &&
+			sent.appendOnly
+		)
 			checkReplay(key, sent, reported - prev.reported, ctx);
 		// A sample whose count was off leaves no exact reference: the next delta would start from it.
 		state.lastSample = {

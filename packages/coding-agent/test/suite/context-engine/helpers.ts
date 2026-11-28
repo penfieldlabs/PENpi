@@ -367,6 +367,12 @@ export interface SimOptions {
 	/** A provider that ignores the reasoning Pi replays: earlier assistants' thinking blocks are not counted. */
 	ignoreReplayedReasoning?: boolean;
 	/**
+	 * 0.9.0: a chat template that stops rendering earlier turns' reasoning: "drop", before the last user message (or
+	 * tool result with an image, a user message on openai-completions); "after-final", up to the last final answer (an
+	 * assistant message without tool calls), that answer included.
+	 */
+	reasoningTemplate?: "drop" | "after-final";
+	/**
 	 * A provider that counts this share of the replayed reasoning (0 to 1; ignoreReplayedReasoning is 0), or a
 	 * share per assistant message (its index among the request's assistant messages).
 	 */
@@ -499,8 +505,30 @@ export function installProviderSim(harness: Harness, options: SimOptions = {}): 
 					},
 		),
 	});
+	const template = (context: TranscriptContext): TranscriptContext => {
+		const rule = options.reasoningTemplate;
+		if (!rule) return context;
+		const final = (m: TranscriptContext["messages"][number]) =>
+			m.role === "assistant" && !m.content.some((b) => b.type === "toolCall");
+		// For "drop", a tool result with an image is a boundary too: Pi's openai-completions converter sends it as a tool
+		// message and then a user message holding the image.
+		const image = (m: TranscriptContext["messages"][number]) =>
+			m.role === "toolResult" && m.content.some((b) => b.type === "image");
+		let at = -1;
+		context.messages.forEach((m, i) => {
+			if (rule === "drop" ? m.role === "user" || image(m) : final(m)) at = i;
+		});
+		return {
+			...context,
+			messages: context.messages.map((m, i) =>
+				m.role === "assistant" && (rule === "drop" ? i < at : i <= at)
+					? { ...m, content: m.content.filter((b) => b.type !== "thinking") }
+					: m,
+			),
+		};
+	};
 	const count = (full: TranscriptContext, model: Model<string>) => {
-		const replayed = replayShare !== undefined ? withoutReplay(full, replayShare) : full;
+		const replayed = replayShare !== undefined ? withoutReplay(template(full), replayShare) : template(full);
 		const context = options.cutAnswerShare !== undefined ? cutAnswers(replayed, options.cutAnswerShare) : replayed;
 		const images = imagesIn(context);
 		const imageCost = options.imageTokens ? images.reduce((sum, image) => sum + options.imageTokens!(image), 0) : 0;

@@ -245,6 +245,12 @@ export function newEngineState(faults: FaultConfig | undefined) {
 					noticeAdd: number;
 					afterLengthStop: boolean;
 					/**
+					 * 0.9.0: the model's template stops rendering reasoning the previous request rendered (exact.ts
+					 * reasoningDropped), so the provider's count falls by it: the estimate's growth rule can't judge this
+					 * append.
+					 */
+					reasoningDropped?: boolean;
+					/**
 					 * D24: the append chain this request belongs to, the text appended along it so far, and what the
 					 * floor takes off that.
 					 */

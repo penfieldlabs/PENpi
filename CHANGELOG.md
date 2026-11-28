@@ -120,6 +120,16 @@ A model on the estimate works as before. You get one notice per session and mode
 A model with no public tokenizer, or the estimate you chose, is not announced. `/penpi doctor` shows the counting path and why.
 
 ### Fixed
+- **A reasoning model whose template drops earlier turns' reasoning is no longer read as truncating.**
+  Many open models' chat templates render a turn's reasoning only after the last user message (Qwen 3,
+  Qwen 3.5 and 3.6, GLM-5 to 5.2 and 4.7, MiniMax M2, Nemotron 3, Gemma 4, Ling 2.6, DeepSeek V3.2),
+  or after the last final answer (Kimi K2-Thinking, K2.5 and K2.6, gpt-oss). Pi sends that reasoning
+  back, so at each new prompt, steer or final answer the server's count fell by what the template
+  stopped rendering, and the growth check read it as silent truncation: on the estimate, and on the
+  exact path before its counts proved consistent. This has been so since the growth check began. From
+  the model's pinned rule, the engine now leaves such a request's growth unjudged on the estimate's
+  rules; exact growth judges it on the change in what the template renders. On openai-completions, a
+  tool result with an image is a user message to these templates, and counts as such a boundary.
 - **A server that fills its context is detected sooner when the engine's estimate runs low.**
   Such a server reports exactly its limit for every request at or above it. Reporting exactly the
   largest usage seen so far again counts as evidence of silent truncation when the engine expected
@@ -145,6 +155,14 @@ A model with no public tokenizer, or the estimate you chose, is not announced. `
     WebSocket upgrade handling (GHSA-8wcc-wqxr-28qp, GHSA-qhm2-7mpr-ghjp).
 
 ### Known issues
+- **A reasoning model with no pinned rule, whose server drops earlier turns' reasoning at a new user
+  message, can read that as silent truncation** on the estimate's rules, as in 0.8.0.
+  - **Who it affects:** Claude's older thinking models (Opus before 4.5, Sonnet before 4.6, Haiku
+    through 4.5), whose API is documented to strip earlier thinking when a user message follows tool
+    use; OpenAI's reasoning models on the Responses API are not verified. The engine's pinned families
+    are not affected (see Fixed).
+  - **What to do:** for Claude, use your own API key: the count API then judges most requests exactly.
+    After a false detection, `/penpi reset-limits` clears the window the engine learned from it.
 - **With estimated counts, a server that drops the oldest messages of a long session is noticed
   one request late.**
   - **Who it affects:** models the context engine counts with an estimate. That is everything

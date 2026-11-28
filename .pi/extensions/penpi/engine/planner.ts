@@ -14,7 +14,7 @@ import {
 	requestShape,
 	textTokens,
 } from "./estimator.ts";
-import { type ExactParts, exactRequest } from "./exact.ts";
+import { type ExactParts, exactRequest, reasoningDropped } from "./exact.ts";
 import {
 	HEADER_FORMAT,
 	HEADER_TYPE,
@@ -971,13 +971,19 @@ export function installPlanner(core: EngineCore): void {
 				if (m.role === "assistant" && (m as AssistantMessage).stopReason === "length") afterLengthStop = true;
 			}
 		}
+		// 0.9.0: a template that drops earlier turns' reasoning at this append's boundary (the model's pinned rule). On
+		// openai-completions a tool result with an image is a user message to the template, so a boundary too.
+		const imageTurns = (st.target?.converter ?? st.target?.api) === "openai-completions";
+		const dropped =
+			appendOnly &&
+			reasoningDropped(sentMessages, st.sentShape!.keys.length, core.exact.rule(), (m) => core.parts(m), imageTurns);
 		const noticeDrop = st.sentShape?.noticeTokens ?? 0;
 		// D24 R1: a request after a length stop starts a new chain too. What a provider counts of a cut answer is
 		// provider-specific, so no span used to judge a switch may contain one.
 		// D24 notice gap (0.6.0): the chain sum counts this request's own notice, which the provider counts, so a span
 		// between two requests of the chain is what was appended plus the later notice minus the earlier one.
 		const noticeAdd = shape.noticeTokens;
-		if (appendOnly && !afterLengthStop) {
+		if (appendOnly && !afterLengthStop && !dropped) {
 			st.appendCum += appendedText - noticeDrop + noticeAdd;
 			st.appendSlack += appendedSlack;
 		} else {
@@ -999,6 +1005,7 @@ export function installPlanner(core: EngineCore): void {
 			noticeDrop,
 			noticeAdd,
 			afterLengthStop,
+			...(dropped ? { reasoningDropped: true } : {}),
 			chain: st.appendChain,
 			cum: st.appendCum,
 			slack: st.appendSlack,
@@ -1020,6 +1027,7 @@ export function installPlanner(core: EngineCore): void {
 							parts,
 							appendOnly ? st.sentShape!.keys.length : undefined,
 							core.exact.detection()?.reasoning,
+							imageTurns,
 						),
 						exactAssumed: core.exact.detection()?.assumed ?? false,
 						exactEntry: core.exact.ready()?.id,

@@ -79,7 +79,7 @@ the estimate.
   an append across a user message after reasoning, for a model whose template's reasoning rule isn't pinned.
 - **Appends that skip exact growth only,** and the gate's match, keeping the absolute bound and the reversed repeat,
   which count no tool calls:
-  - **on a tokenizer, an append whose tool calls are more than 10% of its exact delta** (`EXACT_CALL_SHARE`), counted
+  - **on a tokenizer, an append whose tool calls are more than 10% of its own exact size** (`EXACT_CALL_SHARE`), counted
     as the engine sends them, JSON. A server renders a call through its template, and GLM's writes string values raw,
     so a file write's escapes count 4% to 12% more than the server sees, which growth would read as a shortfall. A
     count API counts its own rendering, so the rule is the tokenizer's only;
@@ -88,7 +88,11 @@ the estimate.
     tool removed mid-session reads as a shortfall of its declaration's size, and two such changes in a span (plan mode
     on and off twice) would detect.
 - **Templates that drop earlier reasoning** are pinned per model from the model's own chat template, tested against the
-  template rendered (`reasoning-rules.test.ts`).
+  template rendered (`reasoning-rules.test.ts`). Exact growth judges such a boundary on the change in what the template
+  renders. The estimate's rules can't see it, so from the same pinned rule, on every path, they leave a boundary
+  append's growth unjudged: a `drop` template's user message (a steer included, and on openai-completions a tool result
+  with an image), an after-final template's final answer. The band and the calls' share are judged against the append's
+  own size, so a boundary's negative delta keeps it with exact growth.
 - **Cached input** is summed per provider mapping, so the total is the request's whole size.
 
 **Gemini's two measured exceptions.** Gemini 4 counts a tool call that carries its `thoughtSignature` 8 tokens below
@@ -110,6 +114,10 @@ is a fallback sample.
   template doesn't render, and the near-mismatch DeepSeek run did the same. With such appends skipping exact growth,
   neither does, and a truncating provider is still detected. A tool removed mid-session (`setActiveTools`) read as a
   shortfall of its declaration, 419 tokens in the session test; an append with a system message now skips growth too.
+- **Templates that drop earlier reasoning:** E2's exact mode under its drop template detected silent truncation on an
+  honest provider in every reasoning run, from the estimate's rules judging the boundary samples (before the gate
+  sets, and where the band sent them there). The same holds on the estimate path, and in 0.8.0. With the boundary left
+  to exact growth, or unjudged, neither does; a reasoning model with no pinned rule keeps the limit (KNOWN_LIMITATIONS).
 - **The honest test on exact counts** and the session tests (`v090-exact-*.test.ts`, `v090-count-api*.test.ts`) pin
   the rules above; BEHAVIOURS lists them under E9.
 

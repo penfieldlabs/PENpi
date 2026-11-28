@@ -163,6 +163,25 @@ output such as `git diff --stat` bars can read that low.
 - **A signal from the server:** a way for a server to say when it cut a request is being looked into
   for a later release.
 
+## A reasoning model without a pinned rule, whose server drops earlier reasoning
+
+**The limit:** some servers stop counting a turn's reasoning once a new user message follows it, though Pi sends it
+back. The context engine knows this for the families whose chat templates it has read, and leaves those requests'
+growth unjudged. For a reasoning model with no pinned rule, the server's count can fall at a new user message by the
+reasoning it dropped, and the estimate's growth check can read that as silent truncation. It is present in 0.8.0 too.
+
+**Who it affects:**
+- **Claude's older thinking models:** Opus before 4.5, Sonnet before 4.6, and Haiku through 4.5. Anthropic's API is
+  documented to strip earlier turns' thinking when a plain user message follows tool use. The newer models keep it.
+- **OpenAI's reasoning models on the Responses API** (GPT-5, the o-series, Codex): not verified.
+
+**What you can do:**
+- **For Claude, use your own Anthropic API key.** The count API then counts each request as Anthropic does, and judges
+  most requests exactly.
+- **After a false detection,** `/penpi reset-limits` clears the window the engine learned from it.
+
+**What's planned:** a rule for these models, with a measurement, for a later release.
+
 ## Extensions that change messages in Pi's `context` event
 
 The context engine plans each request against its own record of the session, and checks Pi's
