@@ -23,12 +23,15 @@ const PIN = parseCorpusPin(
 	readFileSync(fileURLToPath(new URL("../../../../../docs/UPSTREAM_PATCHES.txt", import.meta.url)), "utf8"),
 )!.rev;
 const OTHER = "f9a26365568127461c47a07a37dcb42c140a3ac5";
+/** The upstream v1.4.0 corpus, the second one the repository's entries were measured on. */
+const V140 = "4a080252f06caf63a525d7873c5d94d3c23887e0";
 const summarize = fileURLToPath(new URL("./summarize.mjs", import.meta.url));
 const version = penpiVersion();
 /** A version after the current one, so the "known" cases do not depend on the repository's version. */
 const later = version.replace(/\d+$/, (p) => String(Number(p) + 1));
 const entry = (over: Partial<KnownFailureEntry> = {}): KnownFailureEntry => ({
 	run: RUN,
+	path: "fallback",
 	criterion: "C6 detection-lag",
 	maxLag: 4,
 	corpus: PIN,
@@ -51,7 +54,13 @@ const CRITERIA = [
 /** A run result with the fields summarize.mjs reads; `failing` lists the criteria (by number) that fail. */
 function run(
 	id: string,
-	{ failing = [] as string[], lag = 1 as number | null, detected = [5], corpus = PIN as string | null } = {},
+	{
+		failing = [] as string[],
+		lag = 1 as number | null,
+		detected = [5],
+		corpus = PIN as string | null,
+		path = "fallback" as string | null,
+	} = {},
 ) {
 	return {
 		id,
@@ -60,6 +69,7 @@ function run(
 		tokenizer: "test",
 		corpusFingerprint: "test",
 		...(corpus === null ? {} : { corpusRev: corpus }),
+		...(path === null ? {} : { path }),
 		calls: 30,
 		limits: { hardLimit: 16384, firstBudget: 26215, minBudget: 26215 },
 		rejections: { count: 0, late: 0, at: [], allowance: 0 },
@@ -112,30 +122,77 @@ describe("E2 known failures", () => {
 		expect(validateKnownFailures(loadKnownFailures())).toEqual([]);
 	});
 
-	it("the repository has exactly the one entry left of 0.8.0's two, valid, KNOWN at 0.8.0 and EXPIRED at 0.9.0", () => {
-		// 0.7.0 accepted two C6 failures on the upstream v1.5.0 corpus (f9a263655) until 0.8.0:
-		// data.o200k.1m.silent-messages and research.glm.32k.silent-messages. 0.8.0's marginal pair (ADR 0033) detects
-		// them at lag 3 and 2, and those entries are gone. On the upstream v1.5.1 corpus (dd30101cf, the e2-corpus: pin)
-		// two runs fail C6 alone at lag 4, accepted for 0.8.0 until 0.9.0 by decision. 0.9.0's exact repeat within its
-		// allowance (ADR 0035) detects data.o200k.32k.silent-front at lag 3 there, and its entry is gone.
+	it("the repository's entries: the fallback path's limit on two corpora, valid, KNOWN at 0.9.0 and EXPIRED at 0.10.0", () => {
+		// data.o200k.1m.silent-messages fails C6 alone at lag 4 on the fallback path, on the upstream v1.5.1 corpus
+		// (dd30101cf, the e2-corpus: pin) and on v1.4.0 (4a080252f): a known limit for 0.9.0 by decision (ADR 0035).
+		// The exact path detects the same run at lag 3, and has no entry.
 		const entries = loadKnownFailures();
-		expect(entries.map((e) => [e.run, e.criterion, e.maxLag, e.corpus, e.until])).toEqual([
-			["data.o200k.1m.silent-messages", "C6 detection-lag", 4, PIN, "0.9.0"],
+		expect(entries.map((e) => [e.run, e.path, e.criterion, e.maxLag, e.corpus, e.until])).toEqual([
+			["data.o200k.1m.silent-messages", "fallback", "C6 detection-lag", 4, PIN, "0.10.0"],
+			["data.o200k.1m.silent-messages", "fallback", "C6 detection-lag", 4, V140, "0.10.0"],
 		]);
 		for (const e of entries) expect(validateKnownFailures([e])).toEqual([]);
-		for (const { run: name } of entries) {
-			const r = run(name, { failing: ["C6"], lag: 4 });
-			expect(knownFailure(r, entries, "0.8.0")?.status).toBe("known");
-			expect(knownFailure(r, entries, "0.9.0")?.status).toBe("expired");
-			expect(knownFailure(run(name, { failing: ["C6"], lag: 5 }), entries, "0.8.0")?.status).not.toBe("known");
+		for (const corpus of [PIN, V140]) {
+			const r = run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 4, corpus });
+			expect(knownFailure(r, entries, "0.9.0")?.status).toBe("known");
+			expect(knownFailure(r, entries, "0.10.0")?.status).toBe("expired");
+			expect(
+				knownFailure(run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 5, corpus }), entries, "0.9.0"),
+			).toBeNull();
+			const exact = run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 4, corpus, path: "exact" });
+			expect(knownFailure(exact, entries, "0.9.0")).toBeNull();
 		}
+		expect(
+			knownFailure(
+				run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 4, corpus: OTHER }),
+				entries,
+				"0.9.0",
+			),
+		).toBeNull();
+	});
+
+	it("does not cover the same failure on the other counting path, or on a run that records none; the summary names the path", () => {
+		for (const path of ["exact", null]) {
+			const r = run(RUN, { failing: ["C6"], lag: 4, path });
+			expect(knownFailure(r, [entry()], version)).toBeNull();
+			const s = summary([r], [entry()]);
+			expect(s.code).toBe(1);
+			expect(s.md).toContain("FAIL 1;");
+			expect(s.md).toContain(
+				`- ${RUN} on the fallback path, C6 detection-lag (lag at most 4, until PENpi ${later}): measured on the fallback path, this run ran on ${path ? "the exact path" : "no recorded path"}: the entry does not apply; counted as FAIL`,
+			);
+		}
+		expect(
+			knownFailure(run(RUN, { failing: ["C6"], lag: 4, path: "exact" }), [entry({ path: "exact" })], version)
+				?.status,
+		).toBe("known");
+		const s = summary([run(RUN, { failing: ["C6"], lag: 4 })], [entry()]);
+		expect(s.md).toContain(`KNOWN 1 (${RUN} C6 lag 4 on the fallback path, until ${later})`);
+		expect(s.md).toContain("- counting path: fallback 1");
+	});
+
+	it("an entry needs the path it was measured on", () => {
+		for (const path of [undefined, "estimate", "Exact"])
+			expect(validateKnownFailures([{ ...entry(), path }])).toEqual([
+				`known failure 1 (${RUN}): path must be the counting path it was measured on ("exact" or "fallback")`,
+			]);
+	});
+
+	it("two entries for one run on two corpora: the one that applies covers it, and the other says so", () => {
+		const both = [entry(), entry({ corpus: OTHER })];
+		const s = summary([run(RUN, { failing: ["C6"], lag: 4, corpus: OTHER })], both);
+		expect(s.code).toBe(0);
+		expect(s.md).toContain("occurred, lag 4; counted as KNOWN");
+		expect(s.md).toContain("the entry does not apply (another entry covers this run)");
 	});
 
 	it("covers its run failing C6 alone within the bound, below its version", () => {
 		expect(knownFailure(run(RUN, { failing: ["C6"], lag: 4 }), [entry()], version)?.status).toBe("known");
 		const s = summary([run(RUN, { failing: ["C6"], lag: 4 }), run("other.run")], [entry()]);
 		expect(s.code).toBe(0);
-		expect(s.md).toContain(`- runs: 2, PASS 1, FAIL 0, KNOWN 1 (${RUN} C6 lag 4, until ${later})`);
+		expect(s.md).toContain(
+			`- runs: 2, PASS 1, FAIL 0, KNOWN 1 (${RUN} C6 lag 4 on the fallback path, until ${later})`,
+		);
 		expect(s.md).toContain("occurred, lag 4; counted as KNOWN");
 	});
 
@@ -202,7 +259,7 @@ describe("E2 known failures", () => {
 		const bad = summary([run(RUN, { failing: ["C6"], lag: 4 })], [entry({ criterion: "C5 truncated" })]);
 		expect(bad.code).toBe(1);
 		expect(bad.md).toContain("FAIL 1;");
-		expect(validateKnownFailures([{ run: RUN }])).toHaveLength(5);
+		expect(validateKnownFailures([{ run: RUN }])).toHaveLength(6);
 	});
 
 	it("a complete set that is not the default matrix (the misconfigured runs, a selection) reports the entry as not run", () => {
@@ -221,7 +278,7 @@ describe("E2 known failures", () => {
 		const s = summary(misconfigured, [entry()], 8);
 		expect(s.code).toBe(0);
 		expect(s.md).toContain(
-			`- ${RUN}, C6 detection-lag (lag at most 4, until PENpi ${later}): not run in this directory`,
+			`- ${RUN} on the fallback path, C6 detection-lag (lag at most 4, until PENpi ${later}): not run in this directory`,
 		);
 		// A complete selection of two default-matrix runs without the entry's run.
 		const selection = [run("coding.glm.32k.silent-messages"), run("coding.glm.32k.reasoning-minimal")];

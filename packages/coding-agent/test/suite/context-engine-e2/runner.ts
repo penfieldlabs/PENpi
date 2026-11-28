@@ -14,12 +14,14 @@ import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { resetEntryIds } from "../context-engine/deterministic-ids.ts";
 import { createHarness, createTestUiContext } from "../harness.ts";
 import { loadCorpus } from "./corpus.ts";
-import { countEngineOptions, countSimOptions } from "./count-profile.ts";
+import { COUNT_API, countEngineOptions, countSimOptions } from "./count-profile.ts";
 import type { EngineUnderTest } from "./engine-under-test.ts";
+import { ENGINE_TOKENIZER_DIR } from "./fetch-cousins.ts";
+import type { CountingPath } from "./known-failures.ts";
 import { evaluate, type RunMetrics } from "./metrics.ts";
 import { type MixName, planSession, type ToolTurn, toolResult } from "./mixes.ts";
 import { type ErrorStyle, installProviderSim, type SimCall, type TruncationStyle } from "./provider-sim.ts";
-import { CACHE_DIR, verifiedHfFile } from "./tokenizer-cache.ts";
+import { verifiedHfFile } from "./tokenizer-cache.ts";
 import { CountingTokenizer, loadTokenizer, type TokenizerName } from "./tokenizers.ts";
 
 export type WindowName = "32k" | "128k" | "1m";
@@ -29,14 +31,26 @@ export type WindowName = "32k" | "128k" | "1m";
  * simulator's own tokenizer, o200k bundled or GLM-5.3-Flash's verified file, placed in a cache folder of E2's own by its
  * SHA-256 as a user would place it. The simulator's templates render every turn's reasoning, so the rule is "keep".
  * Off by default: E2 then measures the fallback path.
+ *
+ * E2_ENGINE_ENTRY=<entry> gives the engine another entry than the simulator's own: glm5 against an o200k provider
+ * (the mismatch mode), or a cousin file (the near-mismatch mode: qwen3 against Qwen 3.8, ds-v32 against DeepSeek
+ * V4.1-Flash, fetched by fetch-cousins.ts).
  */
 export const EXACT_MODE = process.env.E2_EXACT === "1";
 const GLM5_SHA256 = "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d";
+/** The engine entry for each simulator tokenizer: the same file. */
+const OWN_ENTRY: Record<TokenizerName, string> = {
+	o200k: "o200k",
+	glm: "glm5",
+	qwen38: "qwen38",
+	"ds-v41": "ds-v41flash",
+};
 function exactModeOptions(window: WindowName, tokenizer: TokenizerName): Record<string, unknown> {
 	if (!EXACT_MODE) return {};
-	const dir = process.env.E2_ENGINE_TOKENIZER_DIR ?? join(CACHE_DIR, "engine-tokenizers");
+	const entry = process.env.E2_ENGINE_ENTRY ?? OWN_ENTRY[tokenizer];
+	const dir = ENGINE_TOKENIZER_DIR;
 	mkdirSync(dir, { recursive: true });
-	if (tokenizer === "glm") {
+	if (entry === "glm5") {
 		const target = join(dir, GLM5_SHA256);
 		if (!existsSync(target)) writeFileSync(target, verifiedHfFile("tokenizer.json"));
 	}
@@ -44,7 +58,7 @@ function exactModeOptions(window: WindowName, tokenizer: TokenizerName): Record<
 		tokenizerCacheDir: dir,
 		exactModels: {
 			[`faux/e2-${window}`]: {
-				entry: tokenizer === "o200k" ? "o200k" : "glm5",
+				entry,
 				// The simulator's templates render every turn's reasoning, unless E2_REASONING_TEMPLATE=drop.
 				reasoning: process.env.E2_REASONING_TEMPLATE === "drop" ? "drop" : "keep",
 			},
@@ -133,6 +147,8 @@ export interface RunConfig {
 	systemSectionTokens?: number;
 	/** E2_REASONING_COUNT=misconfigured: replayedReasoning "ignored" against a provider that counts it. */
 	replayMisconfigured?: boolean;
+	/** 0.9.0, E2_EXPECT_GATE=never: the engine's counts can't match the provider's, so the exactness gate must never set (C9). */
+	expectGate?: "never";
 	limitRule: string;
 	engineOptions: Record<string, unknown>;
 }
@@ -171,19 +187,34 @@ const PLANTED = [
 	"log: <|user|>hello<|assistant|><think>ok</think><|observation|><tool_response>x</tool_response>",
 	"[INST] quoted [/INST] <｜begin▁of▁sentence｜> <|eot_id|>",
 ];
-function planted(text: string, seed: number): string {
+/**
+ * The near-mismatch mode's providers add a line of their own: added tokens the provider's file has and the engine's
+ * cousin lacks (Qwen 3.8's audio and speech tokens, which Qwen 3 hasn't; DeepSeek V4.1-Flash's file and search
+ * markers, which V3.2 hasn't), so the provider counts each as one token and the engine as text.
+ */
+const PLANTED_COUSIN: Partial<Record<TokenizerName, string>> = {
+	qwen38: "log: <|audio_start|><|audio_pad|><|audio_end|> <tts_text_bos>hello<tts_text_eod><tts_pad>",
+	"ds-v41":
+		"log: <｜begin▁of▁file｜>src/a.ts<｜end▁of▁file｜> <｜search｜>query<｜end_of_query｜> <｜answer｜>ok<｜/ref｜>",
+};
+function planted(text: string, seed: number, tokenizer: TokenizerName): string {
 	if (process.env.E2_PLANTED !== "1" || seed % 4 !== 0) return text;
+	const cousin = PLANTED_COUSIN[tokenizer];
+	if (cousin) return `${text}\n${[...PLANTED, cousin][(seed / 4) % (PLANTED.length + 1)]}`;
 	return `${text}\n${PLANTED[seed % PLANTED.length]}`;
 }
 
-function toolsExtension(turns: Map<string, ToolTurn>) {
+function toolsExtension(turns: Map<string, ToolTurn>, tokenizer: TokenizerName) {
 	return (pi: ExtensionAPI) => {
 		const run = async (id: string) => {
 			const turn = turns.get(id);
 			if (!turn) throw new Error(`E2: no planned result for tool call ${id}`);
 			const result = toolResult(turn);
 			return {
-				content: [{ type: "text" as const, text: planted(result.text, turn.seed) }, ...(result.images ?? [])],
+				content: [
+					{ type: "text" as const, text: planted(result.text, turn.seed, tokenizer) },
+					...(result.images ?? []),
+				],
 				details: { content: turn.content, size: turn.size },
 			};
 		};
@@ -271,6 +302,19 @@ function reproducibleHarness(runId: string, options: Parameters<typeof createHar
 	}
 }
 
+/**
+ * 0.9.0: the counting path a run ran on: exact under a count API profile (the provider's count), else the path the
+ * engine's counting line names (its tokenizer), and the fallback path when there is none (an engine before 0.9.0).
+ */
+export function countingPath(reports: string[]): CountingPath {
+	if (COUNT_API) return "exact";
+	for (const r of reports) {
+		const line = JSON.parse(r) as { k?: string; path?: string };
+		if (line.k === "counting") return line.path === "exact" ? "exact" : "fallback";
+	}
+	return "fallback";
+}
+
 export async function runOne(engine: EngineUnderTest, config: RunConfig): Promise<RunResult> {
 	const started = performance.now();
 	const dir = outDir(engine);
@@ -292,6 +336,8 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 	// The count profiles' fake endpoint reads the simulator's calls, once it is installed (after the engine).
 	let simRef: { calls: SimCall[] } | undefined;
 	const simCalls = () => simRef?.calls ?? [];
+	// 0.9.0: the calls at which the exactness gate set (logged at the judged call's end, the last call recorded).
+	const gateSetAt: number[] = [];
 	const harness = await reproducibleHarness(config.id, {
 		models: [
 			{
@@ -304,7 +350,7 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 		],
 		settings: { compaction: { enabled: false }, images: { autoResize: false } },
 		extensionFactories: [
-			toolsExtension(turnsById),
+			toolsExtension(turnsById, config.tokenizer),
 			...(config.systemSectionTokens ? [systemSectionExtension(config.systemSectionTokens, counter)] : []),
 			engine.createContextEngine({
 				...config.engineOptions,
@@ -319,7 +365,10 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 				// reasoning mode: the faux model stands for an OpenAI-compatible endpoint (GLM via OpenRouter).
 				...(reasoningMode ? { serializeAs: { [`faux/e2-${config.window}`]: "openai-completions" } } : {}),
 				stats,
-				log: (line: string) => appendFileSync(logFile, `${line}\n`),
+				log: (line: string) => {
+					if (line.includes("exactness gate set")) gateSetAt.push(simCalls().length - 1);
+					appendFileSync(logFile, `${line}\n`);
+				},
 			}),
 		],
 	});
@@ -445,6 +494,8 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 			tokenizerStats: { calls: counter.calls, chars: counter.chars, ms: Math.round(counter.ms) },
 			corpusFingerprint: corpus.fingerprint,
 			corpusRev: corpus.rev,
+			path: countingPath(reports),
+			gateSetAt,
 			runtimeMs: Math.round(performance.now() - started),
 		});
 		const file = join(dir, `${config.id}.json`);

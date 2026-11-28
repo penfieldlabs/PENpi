@@ -15,10 +15,42 @@
 # A retry keeps the runs that passed and reruns only the missing, failed or changed ones (resume.ts says which);
 # E2_FRESH=1 starts over.
 # E2_SCRATCH (temp files and the sessions' working directory; default /tmp/penpi-e2-scratch, see below).
+#
+# 0.9.0: E2_SET=<set> runs one mode of the release's E2 (README, "The release's E2"), on the corpus E2_CORPUS_REV names
+# (default the e2-corpus: pin). Each set fills in its selections; a variable already set wins.
+#   exact                  the engine on the simulator's own tokenizer (E2_EXACT=1, PENPI_TOKENIZER=local), with
+#                          planted special-token strings, usage reported split, 2 template tokens a message the engine
+#                          doesn't know, and a template that drops earlier turns' reasoning
+#   fallback-forced        PENPI_TOKENIZER=estimate: the fallback path
+#   mismatch               the engine on GLM-5.3-Flash against an o200k provider (48 runs); no false detection
+#   near-qwen              the engine on Qwen 3 against a Qwen 3.8 provider, with planted strings Qwen 3 lacks (48 runs)
+#   near-deepseek          the engine on DeepSeek V3.2 against a V4.1-Flash provider, likewise (48 runs)
+#   count-claude-exact     Claude's count API, a small variable excess and scattered faults (48 runs)
+#   count-claude-constant  Claude's count API, a constant excess beyond the tolerance; the gate must never set (48 runs)
+#   count-gemini-flash     Gemini's count API, Flash, exact counts and scattered faults (48 runs)
+#   count-gemini-gemini4   Gemini's count API, Gemini 4's signed tool calls and images (48 runs)
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 pkg="$(cd "$here/../../.." && pwd)" # packages/coding-agent
 started=$(date +%s)
+
+preset() { local name="${1%%=*}"; [ -n "${!name+x}" ] || export "$1"; }
+exact_path() { preset E2_EXACT=1; preset PENPI_TOKENIZER=local; }
+case "${E2_SET:-}" in
+	"") ;;
+	exact) exact_path; preset E2_PLANTED=1; preset E2_CACHE_SPLIT=1; preset E2_TEMPLATE_TOKENS=2; preset E2_REASONING_TEMPLATE=drop ;;
+	fallback-forced) preset PENPI_TOKENIZER=estimate ;;
+	mismatch) exact_path; preset E2_TOKENIZERS=o200k; preset E2_ENGINE_ENTRY=glm5 ;;
+	near-qwen) exact_path; preset E2_TOKENIZERS=qwen38; preset E2_ENGINE_ENTRY=qwen3; preset E2_PLANTED=1 ;;
+	near-deepseek) exact_path; preset E2_TOKENIZERS=ds-v41; preset E2_ENGINE_ENTRY=ds-v32; preset E2_PLANTED=1 ;;
+	count-claude-exact | count-claude-constant | count-gemini-flash | count-gemini-gemini4)
+		api="${E2_SET#count-}"; preset E2_COUNT_API="${api%%-*}"; preset E2_COUNT_PROFILE="${api#*-}"
+		preset E2_TOKENIZERS=o200k
+		[ "$E2_SET" = count-claude-constant ] && preset E2_EXPECT_GATE=never
+		;;
+	*) echo "E2: unknown E2_SET $E2_SET (see the head of this script)" >&2; exit 3 ;;
+esac
+[ -n "${E2_SET:-}" ] && preset E2_ENGINE_LABEL="$E2_SET"
 
 # The sessions' working directory is under the scratch path, and Pi puts it in the system prompt, so request sizes
 # depend on the path's length (README, Determinism). One fixed path, whatever the checkout's location, keeps runs
@@ -34,6 +66,10 @@ fi
 if [ "${E2_SKIP_SETUP:-0}" != 1 ]; then
 	"$here/setup-tokenizers.sh" || { echo "E2: tokenizer setup failed" >&2; exit 3; }
 fi
+# The near-mismatch sets' four tokenizer files, from their pinned revisions (fetch-cousins.ts), whatever E2_SKIP_SETUP.
+case "${E2_SET:-}" in
+	near-*) node "$here/fetch-cousins.ts" || { echo "E2: the near-mismatch tokenizer files could not be fetched" >&2; exit 3; } ;;
+esac
 
 # Resolve the engine once and snapshot it, so every worker loads the same bytes.
 if [ -n "${E2_ENGINE:-}" ]; then

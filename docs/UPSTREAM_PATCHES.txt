@@ -236,6 +236,7 @@ packages/coding-agent/test/suite/context-engine-e2/e2-coding.e2.ts	PENpi: E2, th
 packages/coding-agent/test/suite/context-engine-e2/e2-data.e2.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/e2-research.e2.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/engine-under-test.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
+packages/coding-agent/test/suite/context-engine-e2/fetch-cousins.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/fetch-templates.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/known-failures.json	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/known-failures.test.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)

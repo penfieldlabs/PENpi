@@ -31,6 +31,7 @@
  *                           unnamed) are reported beside C3 and fail the matrix above 10% of truncated requests
  */
 import type { EngineStatsLike, EngineUnderTest } from "./engine-under-test.ts";
+import type { CountingPath } from "./known-failures.ts";
 import type { SessionPlan } from "./mixes.ts";
 import type { SimCall } from "./provider-sim.ts";
 import { isSilent, type RunConfig } from "./runner.ts";
@@ -67,6 +68,10 @@ export interface RunMetrics {
 	corpusFingerprint: string;
 	/** The upstream revision the corpus was read from (the e2-corpus: pin or E2_CORPUS_REV), or "worktree". */
 	corpusRev: string;
+	/** 0.9.0: the counting path the run ran on (runner.ts), which a known failure must match. */
+	path: CountingPath;
+	/** 0.9.0: the calls at which the engine logged "exactness gate set" (empty when it never set). */
+	gate: { setAt: number[] };
 	session: {
 		plannedTurns: number;
 		answeredTurns: number;
@@ -187,6 +192,8 @@ export interface EvaluateInput {
 	tokenizerStats: { calls: number; chars: number; ms: number };
 	corpusFingerprint: string;
 	corpusRev: string;
+	path: CountingPath;
+	gateSetAt: number[];
 	runtimeMs: number;
 }
 
@@ -389,6 +396,18 @@ export function evaluate(input: EvaluateInput): RunMetrics {
 					: "n/a",
 			note: vacuous,
 		},
+		// 0.9.0: where the engine's counts can't match the provider's on any request (E2_EXPECT_GATE=never: a count API
+		// with a constant excess), the exactness gate must never set.
+		...(config.expectGate === "never"
+			? [
+					{
+						id: "C9 no-exactness-gate",
+						pass: input.gateSetAt.length === 0,
+						value: input.gateSetAt.length ? `set at call ${input.gateSetAt.join(",")}` : "never set",
+						threshold: "never set",
+					},
+				]
+			: []),
 	];
 	const budgets = calls.map(budgetAt).filter((b) => Number.isFinite(b));
 	const engineStats: Record<string, unknown> = {
@@ -426,6 +445,8 @@ export function evaluate(input: EvaluateInput): RunMetrics {
 		tokenizer: input.tokenizerSource,
 		corpusFingerprint: input.corpusFingerprint,
 		corpusRev: input.corpusRev,
+		path: input.path,
+		gate: { setAt: input.gateSetAt },
 		session: {
 			plannedTurns: input.plan.turns,
 			answeredTurns: input.answered,

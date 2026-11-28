@@ -1,10 +1,20 @@
 [
 	{
 		"run": "data.o200k.1m.silent-messages",
+		"path": "fallback",
 		"criterion": "C6 detection-lag",
 		"maxLag": 4,
 		"corpus": "dd30101cfc5b0609411dd80b6f93adbc14db14cf",
-		"until": "0.9.0",
-		"reason": "Measured on the upstream v1.5.1 corpus (dd30101cf, the e2-corpus: pin): truncations at calls 30, 31, 47 and 48, detection at call 49 (lag 4 against the limit 3). Call 30 is marginal (+5,910 for 12,639 appended) and joins no evidence; call 31 grows by exactly its append, since the server dropped the same messages for both; call 47 (100,116 sent, 99,718 counted) loses only 398 tokens and reads as ordinary growth; call 48 is a strong sample (-1,322 for 2,957 appended) and detects alone, at the next request. The detection is one request late because call 47 is truncated too: on the v1.5.0 corpus (f9a263655) that request is 99,096 tokens, under the server's limit, and 0.8.0 passes the run at lag 3 (truncations at calls 30, 31 and 48, detection at call 49). 0.7.0's engine on the v1.5.1 corpus fails it the same way (the same truncations, detection at call 49), and fails C8 there too. New with the upstream v1.4.0 corpus (0.6.0); accepted for 0.6.0 until 0.7.0 and for 0.7.0 until 0.8.0 by decision; passed on the v1.5.0 corpus after ADR 0033. On the v1.5.1 corpus it fails C6 alone only because of ADR 0034, which names call 31; without it the run fails C8 as well, which no entry covers. Accepted for 0.8.0 until 0.9.0 by decision."
+		"until": "0.10.0",
+		"reason": "A known limit of the fallback path, by decision, for 0.9.0 (ADR 0035). On the upstream v1.5.1 corpus the server drops the oldest messages at calls 30 and 47 (truncations at 30, 31, 47 and 48, detection at 49, lag 4 against the limit 3). Call 30 grows 5,910 for 12,376 appended (0.48, marginal) and pairs with nothing; call 31 grows by its append; call 47 loses 398 tokens and grows 649 for 1,047 (0.62), which reads as honest growth; call 48 is a strong sample. The estimate of each append was within 4% of the true count, so no estimate change reaches it, and the estimate-based rules that would read it fail on honest content. The exact path detects the same run at call 48 (lag 3), and its E2 run has no entry."
+	},
+	{
+		"run": "data.o200k.1m.silent-messages",
+		"path": "fallback",
+		"criterion": "C6 detection-lag",
+		"maxLag": 4,
+		"corpus": "4a080252f06caf63a525d7873c5d94d3c23887e0",
+		"until": "0.10.0",
+		"reason": "As on the v1.5.1 corpus (ADR 0035), on the upstream v1.4.0 corpus: truncations at calls 30, 31, 45 and 46, detection at 47, lag 4. Call 30 grows 5,743 for 12,523 appended (0.46, marginal); call 45 loses 485 tokens and grows 530 for 1,015 (0.52), which reads as honest growth; call 46 is a strong sample. The exact path detects at call 46 (lag 3)."
 	}
 ]

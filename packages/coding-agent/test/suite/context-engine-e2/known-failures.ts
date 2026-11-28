@@ -1,14 +1,20 @@
 /**
  * Known E2 failures: a run that fails one named criterion within a recorded bound, accepted by decision until a
  * PENpi version (known-failures.json). Read by suite.ts (the run's test) and summarize.mjs (the counts and the exit
- * code). An entry excuses exactly its run and its criterion, within its bound, on the corpus it was measured on,
- * below its `until` version; anything else fails as before. The criteria themselves (metrics.ts) do not change: the run's own result still says FAIL.
+ * code). An entry excuses exactly its run and its criterion, within its bound, on the corpus it was measured on and
+ * the counting path it ran on, below its `until` version; anything else fails as before. The criteria themselves (metrics.ts) do not change: the run's own result still says FAIL.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+/** The counting path a run ran on: the engine's own exact count (a tokenizer or a provider count API), or the estimate. */
+export type CountingPath = "exact" | "fallback";
+export const COUNTING_PATHS: readonly CountingPath[] = ["exact", "fallback"];
+
 export interface KnownFailureEntry {
 	run: string;
+	/** The counting path the failure was measured on (the run's `path`). */
+	path: CountingPath;
 	criterion: string;
 	maxLag: number;
 	/** The corpus revision the failure was measured on (the run's `corpusRev`, 40 hex digits). */
@@ -22,6 +28,7 @@ export type KnownFailureStatus = "known" | "expired";
 interface RunLike {
 	id: string;
 	corpusRev?: string;
+	path?: string;
 	criteria: { id: string; pass: boolean | null }[];
 	silent?: { lagToDetection: number | null; engineDetectedAt: number[] } | null;
 }
@@ -53,6 +60,8 @@ export function validateKnownFailures(entries: unknown): string[] {
 	entries.forEach((e: Partial<KnownFailureEntry>, i) => {
 		const where = `known failure ${i + 1}${typeof e?.run === "string" ? ` (${e.run})` : ""}`;
 		if (typeof e?.run !== "string" || !e.run) problems.push(`${where}: no run id`);
+		if (!COUNTING_PATHS.includes(e?.path as CountingPath))
+			problems.push(`${where}: path must be the counting path it was measured on ("exact" or "fallback")`);
 		if (e?.criterion !== SUPPORTED) problems.push(`${where}: criterion must be "${SUPPORTED}"`);
 		if (!Number.isInteger(e?.maxLag) || (e.maxLag as number) < 0)
 			problems.push(`${where}: maxLag must be a whole number`);
@@ -74,7 +83,7 @@ function compareVersions(a: string, b: string): number {
 
 /**
  * The entry that covers this run's failure, if any. It covers it only when the run id matches, the run read the
- * entry's corpus revision, the named criterion is the run's only failing one, the engine detected at all and the lag
+ * entry's corpus revision and ran on its counting path, the named criterion is the run's only failing one, the engine detected at all and the lag
  * is at most maxLag. "known": below `until`;
  * "expired": at or past it, which fails like any other failure.
  */
@@ -85,7 +94,7 @@ export function knownFailure(
 ): { entry: KnownFailureEntry; status: KnownFailureStatus } | null {
 	const failing = run.criteria.filter((c) => c.pass === false).map((c) => c.id);
 	for (const entry of entries) {
-		if (entry.run !== run.id || run.corpusRev !== entry.corpus) continue;
+		if (entry.run !== run.id || run.corpusRev !== entry.corpus || run.path !== entry.path) continue;
 		if (failing.length !== 1 || failing[0] !== entry.criterion) continue;
 		const lag = run.silent?.lagToDetection;
 		if (!run.silent?.engineDetectedAt?.length || typeof lag !== "number" || lag > entry.maxLag) continue;

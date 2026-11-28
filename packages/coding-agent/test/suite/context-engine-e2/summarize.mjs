@@ -38,7 +38,7 @@ function knownReport(runs, fullMatrix) {
 	if (knownEntries.length === 0) return { lines: ["None."], fail: false };
 	let fail = false;
 	const lines = knownEntries.map((entry) => {
-		const head = `- ${entry.run}, ${entry.criterion} (lag at most ${entry.maxLag}, until PENpi ${entry.until}): `;
+		const head = `- ${entry.run} on the ${entry.path} path, ${entry.criterion} (lag at most ${entry.maxLag}, until PENpi ${entry.until}): `;
 		const m = runs.find((r) => r.id === entry.run);
 		if (!m) {
 			if (fullMatrix) fail = true;
@@ -49,8 +49,17 @@ function knownReport(runs, fullMatrix) {
 		if (k?.status === "known") return `${head}occurred, lag ${lag}; counted as KNOWN. ${entry.reason}`;
 		if (k?.status === "expired")
 			return `${head}**EXPIRED** at PENpi ${penpi} (lag ${lag}); counted as FAIL: remove the entry, or renew it by decision. ${entry.reason}`;
+		// The entry does not apply to this run: say how the run counts, which another entry may decide.
+		const outcome =
+			m.verdict === "PASS"
+				? " (the run passed)"
+				: isKnown(m)
+					? " (another entry covers this run)"
+					: "; counted as FAIL";
 		if (m.corpusRev !== entry.corpus)
-			return `${head}measured on corpus ${entry.corpus.slice(0, 9)}, this run read ${m.corpusRev ? m.corpusRev.slice(0, 9) : "no recorded corpus"}: the entry does not apply${m.verdict === "PASS" ? " (the run passed)" : "; counted as FAIL"}. ${entry.reason}`;
+			return `${head}measured on corpus ${entry.corpus.slice(0, 9)}, this run read ${m.corpusRev ? m.corpusRev.slice(0, 9) : "no recorded corpus"}: the entry does not apply${outcome}. ${entry.reason}`;
+		if (m.path !== entry.path)
+			return `${head}measured on the ${entry.path} path, this run ran on ${m.path ? `the ${m.path} path` : "no recorded path"}: the entry does not apply${outcome}. ${entry.reason}`;
 		if (m.verdict === "PASS") return `${head}did not occur (the run passed): remove the entry. ${entry.reason}`;
 		const failing = m.criteria.filter((c) => c.pass === false).map((c) => c.id);
 		return `${head}does not cover this failure (failing: ${failing.join(", ")}; lag ${lag}); counted as FAIL. ${entry.reason}`;
@@ -237,12 +246,16 @@ for (const { dir, engine, runs } of loaded) {
 	const expected = Number(process.env.E2_EXPECT_RUNS ?? 0);
 	const knownLines = knownReport(runs, process.env.E2_DEFAULT_MATRIX === "1" && expected > 0 && runs.length >= expected);
 	const knownNote = known.length
-		? `, KNOWN ${known.length} (${known.map((m) => `${m.id} ${knownOf(m).entry.criterion.split(" ")[0]} lag ${m.silent.lagToDetection}, until ${knownOf(m).entry.until}`).join("; ")})`
+		? `, KNOWN ${known.length} (${known.map((m) => `${m.id} ${knownOf(m).entry.criterion.split(" ")[0]} lag ${m.silent.lagToDetection} on the ${m.path} path, until ${knownOf(m).entry.until}`).join("; ")})`
 		: "";
 	const shas = [...new Set(runs.map((m) => m.engine.sha256))];
 	const corpora = [...new Set(runs.map((m) => m.corpusFingerprint))];
 	const corpusRevs = [...new Set(runs.map((m) => m.corpusRev ?? "not recorded"))];
 	const tokenizers = [...new Set(runs.map((m) => m.tokenizer))];
+	// The counting path each run ran on (runner.ts; "not recorded" before 0.9.0), and where the exactness gate set.
+	const paths = {};
+	for (const m of runs) paths[m.path ?? "not recorded"] = (paths[m.path ?? "not recorded"] ?? 0) + 1;
+	const gates = runs.filter((m) => m.gate);
 	const totalS = runs.reduce((s, m) => s + m.runtimeMs, 0) / 1000;
 	const selftest = existsSync(join(dir, "selftest.json")) ? "yes (selftest.json)" : "not run";
 	const c3 = c3Trend(runs);
@@ -254,6 +267,7 @@ for (const { dir, engine, runs } of loaded) {
 		`- engine: ${runs[0].engine.label}, SHA-256 ${shas.join(", ")}${shas.length > 1 ? " (**several engine versions in one directory**)" : ""}`,
 		`- engine source: ${runs[0].engine.source} (loaded ${runs[0].engine.via})`,
 		`- tokenizers: ${tokenizers.join("; ")}`,
+		`- counting path: ${Object.entries(paths).map(([p, n]) => `${p} ${n}`).join(", ")}${gates.length ? `; exactness gate set in ${gates.filter((m) => m.gate.setAt.length).length} of ${gates.length} runs` : ""}`,
 		`- corpus: revision ${corpusRevs.join(", ")}; fingerprint ${corpora.join(", ")}`,
 		`- runs: ${runs.length}, PASS ${runs.length - fails.length - known.length}, FAIL ${fails.length}${knownNote}; failing criteria: ${Object.entries(criteriaFails).map(([k, v]) => `${k} x${v}`).join(", ") || "none"}`,
 		`- session runtime (sum over runs): ${fmt(totalS, 0)} s; self-test: ${selftest}`,
@@ -335,7 +349,7 @@ for (const { dir, engine, runs } of loaded) {
 				shas,
 				runs: runs.map((m) => ({ id: m.id, verdict: m.verdict, criteria: m.criteria, largest: m.largest, share: m.share, rejections: m.rejections, cuts: m.cuts.count, breaks: m.prefix.breaks, silent: m.silent, runtimeMs: m.runtimeMs })),
 				failing: fails.map((m) => m.id),
-				known: known.map((m) => ({ id: m.id, criterion: knownOf(m).entry.criterion, lag: m.silent.lagToDetection, until: knownOf(m).entry.until })),
+				known: known.map((m) => ({ id: m.id, path: m.path, criterion: knownOf(m).entry.criterion, lag: m.silent.lagToDetection, until: knownOf(m).entry.until })),
 				knownProblems,
 				c3,
 				c8: c8.totals,

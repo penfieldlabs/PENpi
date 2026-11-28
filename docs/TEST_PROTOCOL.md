@@ -55,14 +55,13 @@ back:
 
 ```bash
 scripts/run-heavy-local.sh                       # the full engine suite, the honest test's full run, E2
-scripts/run-heavy-local.sh --parts engine,e2-exact --workers 4
+scripts/run-heavy-local.sh --parts e2 --e2-modes exact,mismatch --workers 4
 ```
 
 - **Parts:**
   - `engine`: the full engine suite;
   - `honest`: the honest test's full run in its three profiles, on upstream v1.4.0, v1.5.0 and v1.5.1 (seeds 0-16, 17-33 and 34-49), then the Power bar;
-  - `e2`: E2's default matrix on the pinned corpus;
-  - `e2-exact`: E2's exact mode on the o200k silent runs.
+  - `e2`: the release's E2, each mode on its corpora (`--e2-modes` picks some): `exact` and `fallback-forced` on upstream v1.4.0, v1.5.0 and v1.5.1; `mismatch`, `near-mismatch` and `count-claude` on v1.5.1; `count-gemini` on v1.5.0. E2's README says what each measures.
 - **What it needs:** a clean checkout, Node 22, `npm ci`, and, for `honest` and the E2 parts, a clone with the full history, which holds the corpora. It refuses to start otherwise and says why.
 - **Isolation:** each part runs as `npm test` does, with `env -i`, an empty temporary home and no keys. The tokenizer setup downloads only from the npm registry and huggingface.co, checked by hash.
 - **Workers:** set from the cores and memory, about 2 GB a worker; `--workers` overrides them.

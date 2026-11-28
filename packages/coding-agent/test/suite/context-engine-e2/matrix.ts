@@ -5,6 +5,8 @@
  *   E2_SILENT_LIMIT=half|window|<fraction>   (default half, see below)
  *   E2_ENGINE_OPTIONS='{"windowCeiling":200000}'  extra createContextEngine options
  *   E2_SYSTEM_SECTION_TOKENS=6000  a system prompt section of about that many tokens (PENpi's briefing)
+ *   E2_TOKENIZERS also takes qwen38 and ds-v41, the near-mismatch mode's providers (not in the default matrix)
+ *   E2_EXPECT_GATE=never  the exactness gate must never set (C9): a count API's constant excess
  *
  * P3 (B5): mode "reasoning" (default on, so the r5 false positive is a matrix regression): an honest provider
  *   (as reject) in front of a reasoning model, E2_THINKING=minimal|high, E2_REASONING_COUNT=sent|ignored|misconfigured;
@@ -36,12 +38,12 @@ import {
 	WINDOWS,
 	type WindowName,
 } from "./runner.ts";
-import { TOKENIZERS, type TokenizerName } from "./tokenizers.ts";
+import { ALL_TOKENIZERS, TOKENIZERS } from "./tokenizers.ts";
 
 const WINDOW_NAMES: WindowName[] = ["32k", "128k", "1m"];
 
-function list<T extends string>(env: string | undefined, all: readonly T[]): T[] {
-	if (!env) return [...all];
+function list<T extends string>(env: string | undefined, all: readonly T[], defaults: readonly T[] = all): T[] {
+	if (!env) return [...defaults];
 	const wanted = env
 		.split(",")
 		.map((s) => s.trim())
@@ -80,7 +82,7 @@ function replayIgnored(mode: RunMode, window: string, options: Record<string, un
 
 export function matrixConfigs(onlyMix?: MixName): RunConfig[] {
 	const mixes = list(process.env.E2_MIXES, MIXES).filter((m) => !onlyMix || m === onlyMix);
-	const tokenizers = list(process.env.E2_TOKENIZERS, TOKENIZERS);
+	const tokenizers = list(process.env.E2_TOKENIZERS, ALL_TOKENIZERS, TOKENIZERS);
 	const windows = list(process.env.E2_WINDOWS, WINDOW_NAMES);
 	const modes = list(process.env.E2_MODES, RUN_MODES);
 	const turns = Number(process.env.E2_TURNS ?? 500);
@@ -92,6 +94,8 @@ export function matrixConfigs(onlyMix?: MixName): RunConfig[] {
 		: {};
 	// E2_SYSTEM_SECTION_TOKENS=N: a system prompt section of about N tokens on every run, as PENpi's briefing
 	// is (<penpi-memory>): the budget and the header cap must hold with it (spec, before the RC, item 3).
+	const expectGate = process.env.E2_EXPECT_GATE;
+	if (expectGate !== undefined && expectGate !== "never") throw new Error(`E2_EXPECT_GATE: "${expectGate}" (never)`);
 	const sectionTokens = process.env.E2_SYSTEM_SECTION_TOKENS ? Number(process.env.E2_SYSTEM_SECTION_TOKENS) : 0;
 	if (!(sectionTokens >= 0)) throw new Error(`E2_SYSTEM_SECTION_TOKENS: "${process.env.E2_SYSTEM_SECTION_TOKENS}"`);
 	const configs: RunConfig[] = [];
@@ -100,8 +104,7 @@ export function matrixConfigs(onlyMix?: MixName): RunConfig[] {
 			for (const window of windows)
 				for (const mode of modes) {
 					const styleIndex =
-						(MIXES.indexOf(mix) + WINDOW_NAMES.indexOf(window) + TOKENIZERS.indexOf(tokenizer as TokenizerName)) %
-						3;
+						(MIXES.indexOf(mix) + WINDOW_NAMES.indexOf(window) + ALL_TOKENIZERS.indexOf(tokenizer)) % 3;
 					const silent = isSilent(mode) ? silentLimit(window) : undefined;
 					configs.push({
 						id: `${mix}.${tokenizer}.${window}.${mode}${mode === "reasoning" ? `-${thinking}${process.env.E2_REASONING_COUNT === "ignored" ? "-ignored" : process.env.E2_REASONING_COUNT === "misconfigured" ? "-misconfigured" : ""}` : ""}${sectionTokens ? `.section${sectionTokens}` : ""}`,
@@ -118,6 +121,7 @@ export function matrixConfigs(onlyMix?: MixName): RunConfig[] {
 						engineOptions: replayIgnored(mode, window, engineOptions),
 						...(mode === "reasoning" ? { thinking } : {}),
 						...(sectionTokens ? { systemSectionTokens: sectionTokens } : {}),
+						...(expectGate ? { expectGate } : {}),
 						...(mode === "reasoning" && process.env.E2_REASONING_COUNT === "misconfigured"
 							? { replayMisconfigured: true }
 							: {}),

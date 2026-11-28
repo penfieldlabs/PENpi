@@ -3,15 +3,21 @@
 # compact bundle to hand back. Portable bash: it runs on the bash 3.2 macOS ships, and uses no flock, timeout,
 # /proc, readlink -f, GNU sed -i or GNU date on macOS.
 #
-#   scripts/run-heavy-local.sh [--parts engine,honest,e2] [--workers N] [--out DIR] [--honest-seeds N]
-#                              [--engine-files "f1 f2"] [--set NAME=VALUE]...
+#   scripts/run-heavy-local.sh [--parts engine,honest,e2] [--e2-modes MODE,...] [--workers N] [--out DIR]
+#                              [--honest-seeds N] [--engine-files "f1 f2"] [--set NAME=VALUE]...
 #
 # Parts (default engine,honest,e2):
 #   engine    the full engine suite (npm run test:context-engine)
 #   honest    the honest test's full run, in each profile (shipped, exact, claude), on its three corpora (below),
 #             then the Power bar over the shipped profile's parts
-#   e2        E2's default matrix (every mix, tokenizer, window and mode) on the pinned corpus (e2-corpus:)
-#   e2-exact  E2's exact mode on the o200k silent runs, on the pinned corpus (not in the default set)
+#   e2        the release's E2: each mode of --e2-modes (default all six), each on its corpora, one run-e2.sh
+#             E2_SET each (run-e2.sh's head says what each set selects):
+#               exact            the exact path, on v1.4.0, v1.5.0 and v1.5.1 (96 runs each)
+#               fallback-forced  tokenizer "estimate", on v1.4.0, v1.5.0 and v1.5.1 (96 runs each)
+#               mismatch         the engine on GLM against an o200k provider, on v1.5.1 (48 runs)
+#               near-mismatch    Qwen 3 against Qwen 3.8, and DeepSeek V3.2 against V4.1-Flash, on v1.5.1 (48 runs each)
+#               count-claude     Claude's count API, its exact and constant profiles, on v1.5.1 (48 runs each)
+#               count-gemini     Gemini's count API, Flash and Gemini 4, on v1.5.0 (48 runs each)
 #
 # --workers N overrides the workers chosen from the machine's cores and memory. --honest-seeds N runs only the
 # first N seeds of each corpus's range; --engine-files names engine suite files; --set passes an E2_ or HONEST_
@@ -36,6 +42,7 @@ root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root" || die "cannot enter the checkout"
 
 parts="engine,honest,e2"
+e2_modes="exact,fallback-forced,mismatch,near-mismatch,count-claude,count-gemini"
 workers=""
 out=""
 honest_seeds=""
@@ -45,6 +52,7 @@ trial=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--parts) parts="$2"; shift 2 ;;
+		--e2-modes) e2_modes="$2"; shift 2 ;;
 		--workers) workers="$2"; shift 2 ;;
 		--out) out="$2"; shift 2 ;;
 		--honest-seeds) honest_seeds="$2"; trial="yes"; shift 2 ;;
@@ -57,12 +65,24 @@ while [ $# -gt 0 ]; do
 			esac
 			shift 2
 			;;
-		-h | --help) sed -n '2,30p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,33p' "$0"; exit 0 ;;
 		*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
 for p in $(echo "$parts" | tr ',' ' '); do
-	case "$p" in engine | honest | e2 | e2-exact) ;; *) die "unknown part $p (engine, honest, e2, e2-exact)" ;; esac
+	case "$p" in engine | honest | e2) ;; *) die "unknown part $p (engine, honest, e2)" ;; esac
+done
+# The E2 runs, one per line: "<E2_SET> <corpus revision>".
+e2_runs=""
+for m in $(echo "$e2_modes" | tr ',' ' '); do
+	case "$m" in
+		exact | fallback-forced) for r in 4a080252f f9a263655 dd30101cf; do e2_runs="$e2_runs $m:$r"; done ;;
+		mismatch) e2_runs="$e2_runs mismatch:dd30101cf" ;;
+		near-mismatch) e2_runs="$e2_runs near-qwen:dd30101cf near-deepseek:dd30101cf" ;;
+		count-claude) e2_runs="$e2_runs count-claude-exact:dd30101cf count-claude-constant:dd30101cf" ;;
+		count-gemini) e2_runs="$e2_runs count-gemini-flash:f9a263655 count-gemini-gemini4:f9a263655" ;;
+		*) die "unknown E2 mode $m (exact, fallback-forced, mismatch, near-mismatch, count-claude, count-gemini)" ;;
+	esac
 done
 has() { case ",$parts," in *",$1,"*) return 0 ;; esac; return 1; }
 
@@ -74,13 +94,12 @@ node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || die
 commit="$(git rev-parse HEAD)"
 # The honest test's corpora, one per seed range: upstream Pi v1.4.0, v1.5.0 and v1.5.1 (v1.6.0 is held out).
 honest_corpora="4a080252f:0-16 f9a263655:17-33 dd30101cf:34-49"
-e2_corpus="$(awk '/^e2-corpus:/ {print $2}' docs/UPSTREAM_PATCHES.txt)"
 need_rev() {
 	git cat-file -e "$1^{commit}" 2>/dev/null ||
 		die "the $2 part reads its corpus from upstream commit $1, which this checkout doesn't hold. It needs the full history: clone without --depth, or run git fetch --unshallow"
 }
 if has honest; then for c in $honest_corpora; do need_rev "${c%%:*}" honest; done; fi
-if has e2 || has e2-exact; then need_rev "$e2_corpus" e2; fi
+if has e2; then for r in $e2_runs; do need_rev "${r#*:}" e2; done; fi
 
 # ---------------------------------------------------------------- the machine
 os="$(uname -s)"
@@ -173,13 +192,13 @@ if [ "$setup_rc" = 0 ]; then
 		fi
 	fi
 	if has e2; then
-		step e2 "$out/e2.log" "$pkg" E2_SKIP_SETUP=1 E2_WORKERS="$workers" E2_OUT="$out/e2" \
-			test/suite/context-engine-e2/run-e2.sh
-	fi
-	if has e2-exact; then
-		step e2-exact "$out/e2-exact.log" "$pkg" E2_SKIP_SETUP=1 E2_WORKERS="$workers" E2_OUT="$out/e2-exact" \
-			E2_EXACT=1 PENPI_TOKENIZER=local E2_ENGINE_LABEL=exact E2_TOKENIZERS=o200k \
-			E2_MODES=silent-front,silent-messages test/suite/context-engine-e2/run-e2.sh
+		for r in $e2_runs; do
+			set_name="${r%%:*}"
+			rev="${r#*:}"
+			step "e2 $set_name $rev" "$out/e2-$set_name-$rev.log" "$pkg" E2_SKIP_SETUP=1 E2_WORKERS="$workers" \
+				E2_SET="$set_name" E2_CORPUS_REV="$rev" E2_OUT="$out/e2-$set_name-$rev" \
+				test/suite/context-engine-e2/run-e2.sh
+		done
 	fi
 fi
 
@@ -206,6 +225,7 @@ failures() { grep -aE '^ *(FAIL|×) |^not ok |AssertionError' "$1" 2>/dev/null |
 	echo "- engine files: sha256 $engine_sha"
 	echo "- machine: $os_name, $(uname -m), $cpu, $cores cores, $mem_gb GB"
 	echo "- Node: $(node -v); workers: $workers"
+	has e2 && echo "- E2 modes: $e2_modes"
 	echo "- parts: $parts$([ -n "$trial" ] && echo " (a trial selection:${honest_seeds:+ honest seeds $honest_seeds a corpus;}${engine_files:+ engine files $engine_files;}${sets:+ set$sets})")"
 	echo "- started: $stamp"
 	echo
@@ -224,11 +244,12 @@ failures() { grep -aE '^ *(FAIL|×) |^not ok |AssertionError' "$1" 2>/dev/null |
 		[ -z "$f" ] || { echo; echo "$f"; }
 		echo
 	done
-	for d in e2 e2-exact; do
+	for dir in "$out"/e2-*; do
+		d="$(basename "$dir")"
 		[ -f "$out/$d/summary.json" ] || continue
-		echo "## E2 ($d)"
+		echo "## E2 (${d#e2-})"
 		echo
-		grep -aE '^- runs:' "$out/$d/summary.md" | head -1
+		grep -aE '^- (runs|counting path):' "$out/$d/summary.md" | head -2
 		echo
 		node -e '
 			const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
