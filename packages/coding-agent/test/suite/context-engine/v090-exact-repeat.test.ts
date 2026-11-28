@@ -214,7 +214,12 @@ describe("0.9.0, ADR 0035: the different-request guard compares the requests' ow
 				if (index < TOOLS) return {};
 				if (index === TOOLS + 1) {
 					const first = sim!.calls[TOOLS];
-					return { offset: sim!.calls[index].promptTokens - first.promptTokens, scale: 1.04 };
+					// The simulator scales, then subtracts the offset: scaled counts on both sides, so the resend reports
+					// exactly what the first did, whatever the working folder's path adds to both.
+					return {
+						offset: Math.ceil(sim!.calls[index].promptTokens * 1.04) - Math.ceil(first.promptTokens * 1.04),
+						scale: 1.04,
+					};
 				}
 				return { scale: 1.04 };
 			},
