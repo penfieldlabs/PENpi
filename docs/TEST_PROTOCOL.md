@@ -62,7 +62,7 @@ scripts/run-heavy-local.sh --parts e2 --e2-modes exact,mismatch --workers 4
   - `engine`: the full engine suite;
   - `honest`: the honest test's full run in its three profiles, on upstream v1.4.0, v1.5.0 and v1.5.1 (seeds 0-16, 17-33 and 34-49), then the Power bar;
   - `e2`: the release's E2, each mode on its corpora (`--e2-modes` picks some): `exact` and `fallback-forced` on upstream v1.4.0, v1.5.0 and v1.5.1; `mismatch`, `near-mismatch` and `count-claude` on v1.5.1; `count-gemini` on v1.5.0. E2's README says what each measures.
-- **What it needs:** a clean checkout, Node 22, `npm ci`, and, for `honest` and the E2 parts, a clone with the full history, which holds the corpora. It refuses to start otherwise and says why.
+- **What it needs:** a clean checkout, Node 22, `npm ci`, then `npm run build` (the workspace packages resolve to their built entries), and, for `honest` and the E2 parts, a clone with the full history, which holds the corpora. It refuses to start otherwise and says why.
 - **Isolation:** each part runs as `npm test` does, with `env -i`, an empty temporary home and no keys. The tokenizer setup downloads only from the npm registry and huggingface.co, checked by hash.
 - **Workers:** set from the cores and memory, about 2 GB a worker; `--workers` overrides them.
 - **Output:** `bundle.md` under `.cache/heavy/<commit>-<time>/`, or `--out`, with the commit, the engine's hash, the machine, each part's result, time and failures, and E2's lags. It holds no home paths, user names or host names. Each part's full log sits beside it.

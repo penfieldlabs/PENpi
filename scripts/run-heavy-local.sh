@@ -24,8 +24,9 @@
 # selection variable (E2_MIXES, E2_MODES, HONEST_MIXES, ...) to the parts. These three are for a short trial
 # run; a bundle made with them says so.
 #
-# Before it starts: the checkout must be clean, Node must be 22, node_modules must be installed (npm ci), and
-# the honest and E2 parts need the upstream history holding their corpora (a full clone; a shallow one fails).
+# Before it starts: the checkout must be clean, Node must be 22, node_modules must be installed (npm ci), the
+# packages built (npm run build, which leaves the checkout clean), and the honest and E2 parts need the upstream
+# history holding their corpora (a full clone; a shallow one fails).
 # Each part runs with env -i, an empty temporary home and no API keys. The tokenizer setup downloads only from
 # the npm registry (the lockfile's packages) and huggingface.co (files at pinned revisions, checked by hash).
 #
@@ -65,7 +66,7 @@ while [ $# -gt 0 ]; do
 			esac
 			shift 2
 			;;
-		-h | --help) sed -n '2,33p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,34p' "$0"; exit 0 ;;
 		*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
@@ -91,6 +92,16 @@ has() { case ",$parts," in *",$1,"*) return 0 ;; esac; return 1; }
 node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || die "node not found"
 [ "$node_major" = 22 ] || die "Node $(node -v) found; these runs need Node 22"
 [ -d node_modules ] || die "node_modules is missing; run npm ci first"
+# The workspace packages resolve to their built entries (main, ./dist/index.js), which npm ci doesn't make.
+unbuilt="$(node -e '
+	const fs = require("fs"), path = require("path");
+	for (const d of fs.readdirSync("packages")) {
+		const file = path.join("packages", d, "package.json");
+		if (!fs.existsSync(file)) continue;
+		const main = JSON.parse(fs.readFileSync(file, "utf8")).main;
+		if (main && !fs.existsSync(path.join("packages", d, main))) console.log(path.join("packages", d, main));
+	}' 2>/dev/null)"
+[ -z "$unbuilt" ] || die "the packages aren't built ($(echo "$unbuilt" | head -1) is missing); run npm run build first"
 commit="$(git rev-parse HEAD)"
 # The honest test's corpora, one per seed range: upstream Pi v1.4.0, v1.5.0 and v1.5.1 (v1.6.0 is held out).
 honest_corpora="4a080252f:0-16 f9a263655:17-33 dd30101cf:34-49"
