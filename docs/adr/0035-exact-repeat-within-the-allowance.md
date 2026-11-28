@@ -213,14 +213,16 @@ call:
   - **The exact path reaches lag 3, with no margin,** computed from the same runs' true counts. The exactness gate sets
     early (calls 1 to 29 are append-only and exact), and growth is judged on raw deltas: call 30's shortfall (6,466 of
     12,376 on v1.5.1; 6,780 of 12,523 on v1.4.0) is weak evidence, and call 47's 398 tokens (415 at call 45 on v1.4.0)
-    complete the pair, so detection comes at 48 (46). The absolute bound takes none of the eight truncated calls: the
+    complete the pair, so detection comes at the next request, lag 3. The absolute bound takes none of the eight truncated calls: the
     dropped messages carry assistant text and templates, which it leaves out, and reported stays 300 to 9,800 tokens
     above the text count. The pair rests on call 30's evidence staying pending for 15 to 17 samples; nothing clears it,
     since the reports between climb by less than 2% above the running maximum each time. E2's exact mode checks it on
     every release.
-  - **Measured on the exact path (0.9.0):** E2's exact mode, the engine counting with o200k, detects the run at call 48
-    on v1.5.1 and 46 on v1.4.0, lag 3, with no false detection. In the engine's own counts call 30 is 6,456 of 12,366
-    short (6,770 of 12,513 on v1.4.0), and call 47 387 (404 at call 45); the gate sets well before call 30. Each
+  - **Measured on the exact path (0.9.0):** E2's exact mode, the engine counting with o200k, detects the run with lag 3
+    on v1.5.1 and v1.4.0, with no false detection. Its call numbers move from run to run with the tokenizer worker's
+    timing (how long a request waits for its counts), so the lag is the measure. In one run's own counts call 30 is
+    6,456 of 12,366 short (6,770 of 12,513 on v1.4.0), and call 47 387 (404 at call 45); the gate sets well before
+    call 30. Each
     shortfall is over three times what the exact rules allow it (1,261 and 128 on v1.5.1, 1,275 and 125 on v1.4.0).
     The margin is still none, for the reasons above, so the exact mode's run of this case has no known-failure entry
     and must pass.
