@@ -123,6 +123,11 @@ export interface ExactRequest {
 	 * values raw, without JSON's escapes), so the detector takes an append where they weigh much as a fallback sample.
 	 */
 	appendedCallTokens: number;
+	/**
+	 * The append holds a system message: a change to the tool list or the system prompt (Pi's setActiveTools), which the
+	 * provider applies to the request's tools and prompt, so exact growth can't judge it.
+	 */
+	appendedSystem: boolean;
 	/** Why this sample is judged on the fallback rules, when it is. */
 	fallback?: string;
 }
@@ -173,6 +178,7 @@ export function exactRequest(
 	let appendedCalls = 0;
 	let appendedArguments = 0;
 	let appendedCallTokens = 0;
+	let appendedSystem = false;
 	let fallback: string | undefined;
 	if (previous !== undefined) {
 		let reasoningBefore = false;
@@ -182,6 +188,7 @@ export function exactRequest(
 			appendedMessages++;
 			appendedBand += parts[i].band;
 			appendedCallTokens += parts[i].callTokens ?? 0;
+			if (role(i) === "system") appendedSystem = true;
 			if (parts[i].images) appendedImages = true;
 			const content = (sent[i] as { content?: unknown }).content;
 			if (role(i) === "assistant" && Array.isArray(content))
@@ -207,6 +214,7 @@ export function exactRequest(
 		appendedCalls,
 		appendedArguments,
 		appendedCallTokens,
+		appendedSystem,
 		...(fallback ? { fallback } : {}),
 	};
 }

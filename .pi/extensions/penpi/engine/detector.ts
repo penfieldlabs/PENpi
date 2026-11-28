@@ -306,17 +306,22 @@ export function installDetector(core: EngineCore): void {
 		const delta = consecutive ? reported - prev!.reported : 0;
 		const exactDelta =
 			consecutive && prev!.exactRendered !== undefined ? ex.rendered - prev!.exactRendered : undefined;
-		// An append whose delta the provider renders its own way skips exact growth (and the gate's match), and keeps the
-		// absolute bound and the reversed repeat, which count no tool calls: on a tokenizer, tool calls over
-		// EXACT_CALL_SHARE of the append, which it counts as the engine sends them (JSON) and a server through its
-		// template (GLM writes string values raw). A count API counts its own rendering.
+		// Appends whose delta the provider renders its own way skip exact growth (and the gate's match), and keep the
+		// absolute bound and the reversed repeat, which count neither:
+		// - on a tokenizer, tool calls over EXACT_CALL_SHARE of the append: it counts them as the engine sends them
+		//   (JSON), a server through its template (GLM writes string values raw). A count API counts its own rendering;
+		// - a system message in the append: a change to the tool list or the system prompt, which the provider applies
+		//   to the request's tools and prompt, not as an appended message.
 		const skipGrowth =
-			exactDelta !== undefined &&
-			!counted &&
-			ex.appendedCallTokens > 0 &&
-			ex.appendedCallTokens > EXACT_CALL_SHARE * Math.max(exactDelta, 0)
-				? `tool calls of ${ex.appendedCallTokens} exact tokens in an append of ${exactDelta}, over ${Math.round(EXACT_CALL_SHARE * 100)}%: a server renders them its own way`
-				: undefined;
+			exactDelta === undefined
+				? undefined
+				: !counted &&
+						ex.appendedCallTokens > 0 &&
+						ex.appendedCallTokens > EXACT_CALL_SHARE * Math.max(exactDelta, 0)
+					? `tool calls of ${ex.appendedCallTokens} exact tokens in an append of ${exactDelta}, over ${Math.round(EXACT_CALL_SHARE * 100)}%: a server renders them its own way`
+					: ex.appendedSystem
+						? "a change to the tool list or the system prompt in the append"
+						: undefined;
 		const fallback = ex.fallback;
 		const judged =
 			exactDelta !== undefined && !fallback && !skipGrowth && ex.appendedBand <= 0.25 * Math.max(exactDelta, 0);

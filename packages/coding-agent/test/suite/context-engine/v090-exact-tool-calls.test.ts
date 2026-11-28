@@ -67,7 +67,11 @@ afterAll(() => {
 	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-async function session(entry: "glm5" | "o200k", sim: Record<string, unknown> = {}): Promise<ExactSession> {
+async function session(
+	entry: "glm5" | "o200k",
+	sim: Record<string, unknown> = {},
+	options: { count?: (text: string) => number; tools?: Array<(pi: ExtensionAPI) => void> } = {},
+): Promise<ExactSession> {
 	const dir = mkdtempSync(join(tmpdir(), "exact-calls-"));
 	dirs.push(dir);
 	if (entry === "glm5") {
@@ -77,8 +81,8 @@ async function session(entry: "glm5" | "o200k", sim: Record<string, unknown> = {
 	const count = entry === "glm5" ? glmTokens : o200kTokens;
 	const s = await exactSession("srv-writes", {
 		window: 200_000,
-		count: (text) => count(raw(text)),
-		tools: [writeExtension],
+		count: options.count ?? ((text) => count(raw(text))),
+		tools: [writeExtension, ...(options.tools ?? [])],
 		engine: {
 			env: { PENPI_TOKENIZER: "local" },
 			tokenizerCacheDir: dir,
@@ -153,3 +157,58 @@ for (const entry of ["glm5", "o200k"] as const)
 			expect(s.lines.slice(0, first).at(-1)).toContain("exact growth not judged: tool calls of");
 		});
 	});
+
+/**
+ * A provider that applies a tool-list change to the request's tools, as a real one does: a removed tool's whole
+ * declaration leaves its count (the engine sees only the removal message, its name), and an added one joins it.
+ */
+function toolListCount(count: (text: string) => number) {
+	const declared = new Map<string, number>();
+	return (text: string) => {
+		const lines = text.replace(/^system:/, "").split("\n");
+		let n = 0;
+		const rest: string[] = [];
+		for (const line of lines) {
+			const sign = line.startsWith("tool+:") ? 1 : line.startsWith("tool-:") ? -1 : 0;
+			if (sign === 0) {
+				rest.push(line);
+				continue;
+			}
+			const name = (JSON.parse(line.slice(6)) as { name: string }).name;
+			if (sign > 0) declared.set(name, count(line.slice(6)));
+			n += sign * (declared.get(name) ?? 0);
+		}
+		return n + count(rest.join("\n"));
+	};
+}
+
+describe("0.9.0: a change to the tool list on the exact path", () => {
+	afterEach(endExactSessions);
+
+	it("an honest session that removes a tool twice: those appends skip exact growth, and nothing is evidence", async () => {
+		let api: ExtensionAPI | undefined;
+		const lookup = (pi: ExtensionAPI) => {
+			api = pi;
+			pi.registerTool({
+				name: "lookup",
+				label: "lookup",
+				description: `Look up a record. ${syntheticText(1_600, 7)}`,
+				parameters: Type.Object({ id: Type.String(), fields: Type.Optional(Type.Array(Type.String())) }),
+				execute: async () => ({ content: [{ type: "text", text: "found" }], details: {} }),
+			});
+		};
+		const s = await session("o200k", {}, { count: toolListCount(o200kTokens), tools: [lookup] });
+		const all = api!.getActiveTools();
+		const without = all.filter((t) => t !== "lookup");
+		for (let i = 1; i <= 3; i++) await writes(s, i);
+		api!.setActiveTools(without);
+		await writes(s, 4);
+		api!.setActiveTools(all);
+		await writes(s, 5);
+		api!.setActiveTools(without);
+		await writes(s, 6);
+		expect(s.lines.some((l) => l.includes("exactness gate set"))).toBe(true);
+		expect(evidence(s)).toEqual([]);
+		expect(s.lines.some((l) => l.includes("exact growth not judged: a change to the tool list"))).toBe(true);
+	});
+});

@@ -81,7 +81,11 @@ deltas, with a tolerance of a few template tokens instead of a share of the esti
   - **on a tokenizer, an append whose tool calls are more than 10% of its exact delta** (`EXACT_CALL_SHARE`), counted
     as the engine sends them, JSON. A server renders a call through its template, and GLM's writes string values raw,
     so a file write's escapes count 4% to 12% more than the server sees, which growth would read as a shortfall. A
-    count API counts its own rendering, so the rule is the tokenizer's only.
+    count API counts its own rendering, so the rule is the tokenizer's only;
+  - **an append that holds a system message:** a change to the tool list or the system prompt. Pi's `setActiveTools`
+    appends it without breaking the append chain, but the provider applies it to the request's tools and prompt, so a
+    tool removed mid-session reads as a shortfall of its declaration's size, and two such changes in a span (plan mode
+    on and off twice) would detect.
 - **Templates that drop earlier reasoning** are pinned per model from the model's own chat template, tested against the
   template rendered (`reasoning-rules.test.ts`).
 - **Cached input** is summed per provider mapping, so the total is the request's whole size.
