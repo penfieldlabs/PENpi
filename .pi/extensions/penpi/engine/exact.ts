@@ -66,6 +66,8 @@ export interface ExactParts {
 	said: number;
 	/** Whether an assistant message calls tools (its turn is not a final answer). */
 	calls: boolean;
+	/** The exact count of its tool calls, each name and its JSON arguments as the engine sends them. */
+	callTokens?: number;
 }
 
 /** Whitespace a trim takes off that is worth counting the trimmed text for (below this, the untrimmed count is used). */
@@ -116,6 +118,11 @@ export interface ExactRequest {
 	/** The append's tool calls and their arguments, for a template's tokens around them (TemplateTokens). */
 	appendedCalls: number;
 	appendedArguments: number;
+	/**
+	 * The append's tool calls in exact tokens, as sent (JSON). A server renders them its own way (GLM writes string
+	 * values raw, without JSON's escapes), so the detector takes an append where they weigh much as a fallback sample.
+	 */
+	appendedCallTokens: number;
 	/** Why this sample is judged on the fallback rules, when it is. */
 	fallback?: string;
 }
@@ -165,6 +172,7 @@ export function exactRequest(
 	let appendedImages = false;
 	let appendedCalls = 0;
 	let appendedArguments = 0;
+	let appendedCallTokens = 0;
 	let fallback: string | undefined;
 	if (previous !== undefined) {
 		let reasoningBefore = false;
@@ -173,6 +181,7 @@ export function exactRequest(
 			if (parts[i].tokens === 0) continue;
 			appendedMessages++;
 			appendedBand += parts[i].band;
+			appendedCallTokens += parts[i].callTokens ?? 0;
 			if (parts[i].images) appendedImages = true;
 			const content = (sent[i] as { content?: unknown }).content;
 			if (role(i) === "assistant" && Array.isArray(content))
@@ -197,6 +206,7 @@ export function exactRequest(
 		appendedImages,
 		appendedCalls,
 		appendedArguments,
+		appendedCallTokens,
 		...(fallback ? { fallback } : {}),
 	};
 }
@@ -505,10 +515,16 @@ export function installExact(core: EngineCore): void {
 			const m = o.message as { role: string; content?: unknown };
 			const blocks =
 				m.role === "assistant" && Array.isArray(m.content)
-					? (m.content as Array<{ type: string; text?: string }>)
+					? (m.content as Array<{ type: string; text?: string; name?: string; arguments?: unknown }>)
 					: [];
 			const said = blocks.reduce((n, b) => n + (b.type === "text" && (b.text ?? "").trim() ? big(b.text!) : 0), 0);
 			const calls = blocks.some((b) => b.type === "toolCall");
+			// Each call's text as serializedParts counts it: its name and its JSON arguments.
+			const callTokens = blocks.reduce((n, b) => {
+				if (b.type !== "toolCall") return n;
+				const t = `${b.name} ${JSON.stringify(b.arguments ?? {})}`;
+				return n + (index.has(t) ? big(t) : 0);
+			}, 0);
 			const image = p.tokens > 0 ? messageImageTokens(o.message) : 0;
 			remember(key, o.content, o.message, {
 				...p,
@@ -518,6 +534,7 @@ export function installExact(core: EngineCore): void {
 				text,
 				said,
 				calls,
+				callTokens,
 			});
 		};
 		const left = new Set(owners);

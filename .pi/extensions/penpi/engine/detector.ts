@@ -153,6 +153,12 @@ export const EXACT_STRONG_SHARE = 0.85;
  */
 export const EXACT_DRIFT_SHARE = 0.1;
 /**
+ * 0.9.0: the share of an append its tool calls may take, in exact tokens, for exact growth to judge it. A tokenizer
+ * counts a call as the engine sends it, JSON; a server renders it through its template, and GLM's writes string values
+ * raw, so a file write's escapes (`\n`, `\"`) count 4% to 12% more than the server sees.
+ */
+export const EXACT_CALL_SHARE = 0.1;
+/**
  * 0.9.0: the chat template's tokens per message, by entry, as an upper bound (design section 5): what a template adds
  * around each message, which the exact count leaves out. o200k's and cl100k's chat format is 3 tokens a message plus the
  * role; Qwen's `<|im_start|>role\n … <|im_end|>\n` is 5. An entry not listed takes 8.
@@ -300,7 +306,20 @@ export function installDetector(core: EngineCore): void {
 		const delta = consecutive ? reported - prev!.reported : 0;
 		const exactDelta =
 			consecutive && prev!.exactRendered !== undefined ? ex.rendered - prev!.exactRendered : undefined;
-		const judged = exactDelta !== undefined && !ex.fallback && ex.appendedBand <= 0.25 * Math.max(exactDelta, 0);
+		// An append whose delta the provider renders its own way skips exact growth (and the gate's match), and keeps the
+		// absolute bound and the reversed repeat, which count no tool calls: on a tokenizer, tool calls over
+		// EXACT_CALL_SHARE of the append, which it counts as the engine sends them (JSON) and a server through its
+		// template (GLM writes string values raw). A count API counts its own rendering.
+		const skipGrowth =
+			exactDelta !== undefined &&
+			!counted &&
+			ex.appendedCallTokens > 0 &&
+			ex.appendedCallTokens > EXACT_CALL_SHARE * Math.max(exactDelta, 0)
+				? `tool calls of ${ex.appendedCallTokens} exact tokens in an append of ${exactDelta}, over ${Math.round(EXACT_CALL_SHARE * 100)}%: a server renders them its own way`
+				: undefined;
+		const fallback = ex.fallback;
+		const judged =
+			exactDelta !== undefined && !fallback && !skipGrowth && ex.appendedBand <= 0.25 * Math.max(exactDelta, 0);
 		// A count API's totals check is two-sided, so a generation with a constant excess never sets the gate. Gemini's
 		// signed calls in the history bill above the count. (A Gemini request with an image is a fallback sample.)
 		const totals = counted
@@ -323,10 +342,11 @@ export function installDetector(core: EngineCore): void {
 			}
 			return none;
 		}
-		if (ex.fallback) {
-			log(`exact sample on the fallback rules: ${ex.fallback}`);
+		if (fallback) {
+			log(`exact sample on the fallback rules: ${fallback}`);
 			return none;
 		}
+		if (skipGrowth) log(`exact growth not judged: ${skipGrowth}`);
 		// The absolute bound: a sample under its own text count is truncated, whatever its delta.
 		const bound = ex.text - ex.band - appended() - EXACT_DRIFT_SHARE * ex.text;
 		if (reported < bound)

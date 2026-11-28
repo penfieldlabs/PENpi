@@ -557,6 +557,7 @@ export function installCountApi(core: EngineCore): void {
 				appendedImages: false,
 				appendedCalls: counts.calls,
 				appendedArguments: counts.args,
+				appendedCallTokens: 0,
 				...(slot.kind === "gemini" && slot.images > 0
 					? {
 							fallback:

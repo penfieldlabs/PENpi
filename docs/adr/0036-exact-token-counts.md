@@ -76,6 +76,12 @@ deltas, with a tolerance of a few template tokens instead of a share of the esti
   name, on a sample with any part uncounted, after a late or failed count, on Claude when another model served the
   request or the request named fallbacks and the response named none, on Gemini when the request holds an image, and on
   an append across a user message after reasoning, for a model whose template's reasoning rule isn't pinned.
+- **Appends that skip exact growth only,** and the gate's match, keeping the absolute bound and the reversed repeat,
+  which count no tool calls:
+  - **on a tokenizer, an append whose tool calls are more than 10% of its exact delta** (`EXACT_CALL_SHARE`), counted
+    as the engine sends them, JSON. A server renders a call through its template, and GLM's writes string values raw,
+    so a file write's escapes count 4% to 12% more than the server sees, which growth would read as a shortfall. A
+    count API counts its own rendering, so the rule is the tokenizer's only.
 - **Templates that drop earlier reasoning** are pinned per model from the model's own chat template, tested against the
   template rendered (`reasoning-rules.test.ts`).
 - **Cached input** is summed per provider mapping, so the total is the request's whole size.

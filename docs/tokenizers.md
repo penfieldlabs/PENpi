@@ -172,6 +172,10 @@ The context engine counts a model's tokens in one of three ways.
 
   Where it is something you can change or should know (offline, a download that failed, a file that didn't match its hash, a tokenizer that failed), the engine says so once per session and model: "context engine: counting <model> with the estimate (<reason>)". `/penpi doctor` shows the path and its reason for any model.
 
+On the exact path, a request whose tool calls are more than a tenth of what it adds, such as a large
+file write, has its growth judged on the estimate's rules; the checks on its total stay exact. The
+engine counts a call as it sends it, JSON, and a server renders it through its own template.
+
 **What the estimate misses.**
 - **Which servers:** some servers cut a request that is too long for them and don't say so. The ones known to do this are local servers, such as llama.cpp or Ollama run with a context size below the model's window.
 - **What the engine does:** it notices the cut from the usage the server reports, plans against the smaller window, and names the answers produced from cut requests.
