@@ -14,7 +14,7 @@ import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { resetEntryIds } from "../context-engine/deterministic-ids.ts";
 import { createHarness, createTestUiContext } from "../harness.ts";
 import { loadCorpus } from "./corpus.ts";
-import { COUNT_API, countEngineOptions, countSimOptions } from "./count-profile.ts";
+import { COUNT_API, countCallsMade, countEngineOptions, countSimOptions } from "./count-profile.ts";
 import type { EngineUnderTest } from "./engine-under-test.ts";
 import { ENGINE_TOKENIZER_DIR } from "./fetch-cousins.ts";
 import type { CountingPath } from "./known-failures.ts";
@@ -480,6 +480,9 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 			abandoned += Math.max(0, plan.tasks[t].turns.length - cursor.turn);
 		}
 
+		// A count profile whose engine never called the count endpoint measured the fallback path, not the count API.
+		if (COUNT_API && countCallsMade() === 0)
+			throw new Error(`E2: ${config.id} made no count call under E2_COUNT_API`);
 		const metrics = evaluate({
 			config,
 			engine,

@@ -52,12 +52,18 @@ export function countSimOptions(): {
 	};
 }
 
+/** Count calls the last run's fake endpoint took: a count profile's run with none measured no count API. */
+let made = 0;
+export const countCallsMade = () => made;
+
 /** The engine's options for a count profile, for the faux model `faux/<model>`; the simulator's calls by reference. */
 export function countEngineOptions(model: string, calls: () => SimCall[]): Record<string, unknown> {
 	if (!COUNT_API) return {};
 	let n = 0;
+	made = 0;
 	const fake = (async (_url: string, init: RequestInit) => {
 		const i = n++;
+		made = n;
 		const body = JSON.parse(String(init.body)) as {
 			messages?: unknown;
 			generateContentRequest?: { contents?: unknown[] };
@@ -95,5 +101,8 @@ export function countEngineOptions(model: string, calls: () => SimCall[]): Recor
 	return {
 		countApiTarget: (key: string) => (key === `faux/${model}` ? target : undefined),
 		countApiFetch: fake,
+		// The package's test config sets PI_OFFLINE=1 for every test, and offline makes no count call. The endpoint here is
+		// a local fake, so the profile runs online; PENPI_TOKENIZER stays as E2 sets it.
+		env: { ...process.env, PI_OFFLINE: undefined },
 	};
 }
