@@ -149,7 +149,9 @@ describe("0.9.0: Claude's count_tokens, simulated", () => {
 
 	it("offline (PI_OFFLINE): no count call, and each sample is judged as with the count API off", async () => {
 		// A provider that keeps only its limit: the fallback rules detect it, the same way in both sessions. Both run in
-		// one working folder, whose path is in the system prompt, so their counts match token for token.
+		// one working folder, whose path is in the system prompt. Their counts can still differ by a token: the second
+		// session's entry ids go on from the first's, and the window header names them. So the judged lines are compared
+		// with their numbers taken out: the same kinds (marginal, evidence, detection), in the same order.
 		const sim = { silentLimit: 7_000, silentReport: "remainder" };
 		const tempDir = join(tmpdir(), "pi-count-api-offline");
 		const offline = await countSession({ engine: { env: { PI_OFFLINE: "1" } }, sim, tempDir });
@@ -157,7 +159,8 @@ describe("0.9.0: Claude's count_tokens, simulated", () => {
 		expect(offline.calls).toEqual([]);
 		expect(offline.s.stats.countApi.skipped.offline).toBeGreaterThan(0);
 		expect(offline.s.lines.some((l) => l.includes("exactness gate"))).toBe(false);
-		const judged = (lines: string[]) => lines.filter((l) => l.includes("silent truncation"));
+		const judged = (lines: string[]) =>
+			lines.filter((l) => l.includes("silent truncation")).map((l) => l.replace(/\d+/g, "#"));
 		expect(judged(offline.s.lines).length).toBeGreaterThan(0);
 		await endExactSessions();
 		const off = await countSession({ engine: { countApi: "off" }, sim, tempDir });
