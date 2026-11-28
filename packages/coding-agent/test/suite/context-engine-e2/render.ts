@@ -80,6 +80,11 @@ type ChatMessage =
 			 * E2_REASONING_COUNT=ignored (a provider that ignores replayed reasoning). Absent without thinking.
 			 */
 			reasoning?: string;
+			/**
+			 * 0.9.0, E2_REASONING_TEMPLATE=drop: the reasoning Pi sent that the template no longer renders. It stays
+			 * in the segment's key, so C4 compares what the engine sent, not what the template rendered of it.
+			 */
+			dropped?: string;
 	  }
 	| { role: "tool"; text: string; name: string };
 
@@ -238,15 +243,17 @@ export function normalize(context: TranscriptContext): ChatMessage[] {
 		}
 	}
 	// 0.9.0, E2_REASONING_TEMPLATE=drop: a template that renders reasoning only after the last user message (Qwen 3's
-	// last_query_index), so earlier turns' reasoning leaves the prompt at each new user message.
-	if (process.env.E2_REASONING_TEMPLATE === "drop") {
+	// last_query_index), so earlier turns' reasoning leaves the prompt at each new user message. after-final: only after
+	// the last final answer (an assistant message without tool calls), that answer's own included (Kimi K2-Thinking's).
+	const template = process.env.E2_REASONING_TEMPLATE;
+	if (template === "drop" || template === "after-final") {
 		let last = -1;
 		out.forEach((m, i) => {
-			if (m.role === "user") last = i;
+			if (template === "drop" ? m.role === "user" : m.role === "assistant" && m.toolCalls.length === 0) last = i;
 		});
-		for (let i = 0; i < last; i++) {
+		for (let i = 0; i < (template === "drop" ? last : last + 1); i++) {
 			const m = out[i];
-			if (m.role === "assistant" && m.reasoning) out[i] = { ...m, reasoning: undefined };
+			if (m.role === "assistant" && m.reasoning) out[i] = { ...m, reasoning: undefined, dropped: m.reasoning };
 		}
 	}
 	return out;
@@ -338,8 +345,10 @@ function renderO200k(messages: ChatMessage[], tok: CountingTokenizer, notice?: s
 			text = m.text;
 			tokens = 3 + role("tool") + tok.count(text);
 		}
+		// The key is of what was sent: reasoning the template dropped keys as it did while rendered.
+		const sent = m.role === "assistant" && m.dropped ? `${m.dropped}\u0004${text}` : text;
 		segments.push({
-			key: keyOf(`${m.role}\u0003${text}`),
+			key: keyOf(`${m.role}\u0003${sent}`),
 			tokens,
 			imageTokens,
 			role: m.role,
@@ -375,14 +384,16 @@ interface GlmPart {
 	text: string;
 	imageTokens: number;
 	extraKey: string;
+	/** The key's text when it differs from what is rendered (reasoning the template dropped). */
+	keyText?: string;
 	tail?: boolean;
 }
 
 /** The template's text, one part per message (each part starts at a special token). */
 function glmParts(messages: ChatMessage[]): GlmPart[] {
 	const parts: GlmPart[] = [];
-	const push = (role: string, text: string, imageTokens = 0, extraKey = "") =>
-		parts.push({ role, text, imageTokens, extraKey });
+	const push = (role: string, text: string, imageTokens = 0, extraKey = "", keyText?: string) =>
+		parts.push({ role, text, imageTokens, extraKey, ...(keyText !== undefined ? { keyText } : {}) });
 	// The template always opens with the prompt prefix and its reasoning-effort system line (default "max").
 	push("prefix", "[gMASK]<sop><|system|>Reasoning Effort: Max");
 	for (let i = 0; i < messages.length; i++) {
@@ -405,18 +416,21 @@ function glmParts(messages: ChatMessage[]): GlmPart[] {
 				m.images.map((im) => `\u0000${im.data.length}:${im.data.slice(-32)}`).join(""),
 			);
 		} else if (m.role === "assistant") {
-			let text = `<|assistant|><think>${m.reasoning ?? ""}</think>${m.text.trim()}`;
+			let calls = "";
 			if (m.toolCalls.length > 0) {
-				text += "\n";
+				calls += "\n";
 				for (const call of m.toolCalls) {
-					text += `<tool_call>${call.name}`;
+					calls += `<tool_call>${call.name}`;
 					for (const [k, v] of Object.entries(call.arguments))
-						text += `<arg_key>${k}</arg_key><arg_value>${typeof v === "string" ? v : pyJson(v)}</arg_value>`;
-					text += "</tool_call>";
+						calls += `<arg_key>${k}</arg_key><arg_value>${typeof v === "string" ? v : pyJson(v)}</arg_value>`;
+					calls += "</tool_call>";
 				}
-				text += "\n";
+				calls += "\n";
 			}
-			push("assistant", text);
+			const text = `<|assistant|><think>${m.reasoning ?? ""}</think>${m.text.trim()}${calls}`;
+			// The key is of what was sent: reasoning the template dropped keys as it did while rendered.
+			const sent = m.dropped ? `<|assistant|><think>${m.dropped}</think>${m.text.trim()}${calls}` : undefined;
+			push("assistant", text, 0, "", sent);
 		} else {
 			const first = i === 0 || messages[i - 1].role !== "tool";
 			push("tool", `${first ? "<|observation|>" : ""}<tool_response>${m.text}</tool_response>`);
@@ -428,7 +442,7 @@ function glmParts(messages: ChatMessage[]): GlmPart[] {
 
 function renderGlm(messages: ChatMessage[], tok: CountingTokenizer, notice?: string): RenderedRequest {
 	const segments: Segment[] = glmParts(messages).map((p) => ({
-		key: keyOf(`${p.role}\u0003${p.text}${p.extraKey}`),
+		key: keyOf(`${p.role}\u0003${p.keyText ?? p.text}${p.extraKey}`),
 		tokens: tok.count(p.text) + p.imageTokens,
 		imageTokens: p.imageTokens,
 		role: p.role,

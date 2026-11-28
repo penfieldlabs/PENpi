@@ -45,8 +45,25 @@ const OWN_ENTRY: Record<TokenizerName, string> = {
 	qwen38: "qwen38",
 	"ds-v41": "ds-v41flash",
 };
+/** The rule the simulator's template follows (E2_REASONING_TEMPLATE: drop, after-final; keep by default). */
+const templateRule = () => {
+	const t = process.env.E2_REASONING_TEMPLATE;
+	return t === "drop" || t === "after-final" ? t : "keep";
+};
 function exactModeOptions(window: WindowName, tokenizer: TokenizerName): Record<string, unknown> {
-	if (!EXACT_MODE) return {};
+	// Off the exact path the engine still reads the model's reasoning rule (its fallback rules need it); under the
+	// estimate (PENPI_TOKENIZER=estimate, E2's default) the entry is not used.
+	if (!EXACT_MODE)
+		return process.env.E2_REASONING_TEMPLATE
+			? {
+					exactModels: {
+						[`faux/e2-${window}`]: {
+							entry: OWN_ENTRY[tokenizer],
+							reasoning: templateRule(),
+						},
+					},
+				}
+			: {};
 	const entry = process.env.E2_ENGINE_ENTRY ?? OWN_ENTRY[tokenizer];
 	const dir = ENGINE_TOKENIZER_DIR;
 	mkdirSync(dir, { recursive: true });
@@ -59,8 +76,8 @@ function exactModeOptions(window: WindowName, tokenizer: TokenizerName): Record<
 		exactModels: {
 			[`faux/e2-${window}`]: {
 				entry,
-				// The simulator's templates render every turn's reasoning, unless E2_REASONING_TEMPLATE=drop.
-				reasoning: process.env.E2_REASONING_TEMPLATE === "drop" ? "drop" : "keep",
+				// The simulator's templates render every turn's reasoning, unless E2_REASONING_TEMPLATE says otherwise.
+				reasoning: templateRule(),
 			},
 		},
 	};
