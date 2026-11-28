@@ -157,7 +157,7 @@ candidate size, which the honest test showed is the weak point. It needs:
 - **Its own honest test,** with counters that drift, under the same bars.
 - **An E2 exact mode** against the same silent servers, to show lag 2 or less there.
 
-None of it is built.
+ADR 0036 builds it.
 
 ## Results
 
@@ -216,8 +216,8 @@ call:
     complete the pair, so detection comes at 48 (46). The absolute bound takes none of the eight truncated calls: the
     dropped messages carry assistant text and templates, which it leaves out, and reported stays 300 to 9,800 tokens
     above the text count. The pair rests on call 30's evidence staying pending for 15 to 17 samples; nothing clears it,
-    since the reports between climb by less than 2% above the running maximum each time. E2's exact mode is to confirm
-    it on every release.
+    since the reports between climb by less than 2% above the running maximum each time. E2's exact mode checks it on
+    every release.
   - **Measured on the exact path (0.9.0):** E2's exact mode, the engine counting with o200k, detects the run at call 48
     on v1.5.1 and 46 on v1.4.0, lag 3, with no false detection. In the engine's own counts call 30 is 6,456 of 12,366
     short (6,770 of 12,513 on v1.4.0), and call 47 387 (404 at call 45); the gate sets well before call 30. Each

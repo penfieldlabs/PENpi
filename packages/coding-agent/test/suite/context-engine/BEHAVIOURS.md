@@ -34,6 +34,9 @@ The engine has one mode, `"a"` (a persistent window). The tests that loop over m
 | tools/doctor | Status line, `/penpi doctor`, `/penpi reset-limits`, the P5 refusal. |
 | tools/notes, tools/recall, tools/search | `context_notes`, `context_recall`, `context_search`. |
 | entry, settings, telemetry | PENpi's wiring: `installPenpiEngine`, the `penpi` settings block, the opt-in log. |
+| tokenizers/table, tokenizers/classify | The tokenizer table (one entry per file, pinned by revision, size and SHA-256) and the model classifier. |
+| tokenizers/download, tokenizers/counter, exact | Tokenizer files and the cache folder, the worker that counts, and the counting path per model. |
+| countapi | Claude's `count_tokens` and Gemini's `countTokens` on a direct key. |
 
 ## E1: Compaction is hard-off
 
@@ -188,6 +191,23 @@ seed gives the same session on every run.
 | TC.5 | repair, planner | Stock s01's broken session from the 0.5.0 bench (trimmed, `samples/s01-empty-tool-call.jsonl`): all 12 requests after the broken call are valid, and the session file keeps its entries. | none | `rc6-tool-call-repair.test.ts :: rc6 stock s01: all 12 requests after the broken call are valid, and the session file keeps its entries` |
 | EQ | all | With the pin off and the notice on, the engine sends exactly what the reference engine `reference/p2-context-engine.ts` sends, request for request (context cuts and overflow recovery). | `pinUserMessages: null`, `notice: true` | `pin-off-equivalence.test.ts :: mode a, <cuts, overflow> (<path>): every request identical to the reference engine (pin off, notice on)` |
 
+## E9: Exact counts (0.9.0, ADR 0036)
+
+| ID | Module | Behaviour | Config (default) | Test |
+|---|---|---|---|---|
+| E9.1 | tokenizers/table, tokenizers/classify | One entry per distinct tokenizer file: o200k and cl100k bundled, 33 files downloaded, each pinned to a revision, a size and a SHA-256, with its license. Each pi-ai chat model is placed on an entry (exact), on an assumed name (exact for the budget, the fallback rules for detection) or on the estimate. | none | PENpi's `engine/tokenizers/table.test.ts`, `engine/tokenizers/classify.test.ts :: covers 847 of 1,698 chat models: 597 exact for detection, 250 assumed names` and the classifier rows |
+| E9.2 | tokenizers/download | `auto` downloads a missing file on first use, with a notice naming the file, its size, the repo and the revision (and the license unless MIT or Apache-2.0); `local` uses only cached files and makes no request; `estimate` uses none; Pi's `--offline` makes `auto` act as `local`. HTTPS on every hop, at most 5 redirects, the pinned size before, during and after; a file is used only when its size and hash match, built from the bytes hashed; a mismatch deletes it and downloads once more a session under `auto`. Two processes, Windows renames and stale `.part` files are handled. | `tokenizer` (`auto`), `PENPI_TOKENIZER` | PENpi's `engine/tokenizers/download.test.ts`; `v090-exact-budget.test.ts :: offline with no file: one warning naming the model and the fallback, and no request at all` |
+| E9.3 | tokenizers/counter | The tokenizer runs in a worker capped at 768 MB, one family at a time (a switch ends the old one first). Request counts jump the background count; chunks take about 50 ms at the family's measured rate. A crash or a watchdog miss restarts the worker once; a second failure puts the session on the estimate with one notice. The main thread's longest block stays under 100 ms. | none | PENpi's `engine/tokenizers/counter.test.ts` (the restart, the watchdogs, `the event-loop bar: under 100 ms during a load, a 1M-token count, a family switch, and a request while busy`); `v090-exact-budget.test.ts :: a worker that dies mid-session: requests still go out on the estimate, one restart, then the fallback with one notice` |
+| E9.4 | exact, planner | The budget is the exact count times a ratio keyed by the tokenizer (prior 1). The handler waits for uncounted parts for 200 ms or the family's predicted time, and not at all past a second: the request goes out on the estimate and the counts land later. The fallback ratio learns on every sample; exact keys stay out of the prior pool. Text holding special-token strings is counted both ways, and the budget takes the larger. The cache warmer's request is never counted. One counting line per session and model; a notice only for offline, a failed download, a hash mismatch or a failed worker. | `tokenizer` (`auto`) | `v090-exact-budget.test.ts` (the budget matches the provider, the warm fallback ratio, the band, the warmer, the deadline, the counting line and its notices); `v090-exact-scripts.test.ts :: every script on <tokenizer>: no truncation, no overflow, and the window used as in English` |
+| E9.5 | detector | The exactness gate sets after 3 judged append-only samples in a row whose raw deltas match the exact delta within the tolerance and whose totals are consistent: reported at least the exact text count less the band (a tokenizer), or billed within `COUNT_API_TOLERANCE` (4) of the count on both sides (a count API). A provider that already drops messages, a count with a constant excess, and an assumed name never set it. It drops only on a provider switch or a model or tokenizer change. | none | `v090-exact-detection.test.ts` ("the exactness gate"); `v090-count-api.test.ts :: a constant excess beyond the tolerance (a later extension that redacts text) never sets the gate, and detects nothing` |
+| E9.6 | detector | Once the gate is set: a shortfall of the delta beyond the tolerance (template tokens a message, plus 16) and 10% of the append, and at least 64 tokens, is evidence; a surplus is a fallback sample, logged; a sample under its exact text count less the band, the tolerance and 10% is evidence whatever its delta (the absolute bound); a repeat of exactly the largest usage is evidence only when the request's exact size is above it by more than the tolerance. | none | `v090-exact-detection.test.ts` ("detection once the gate is set"); `v090-exact-repeat.test.ts` |
+| E9.7 | detector | Fallback samples, judged on the estimate's rules (E3.5): before the gate sets, an assumed name, a part uncounted, a late or failed count, a special-token band over a quarter of the append, and an append across a user message after reasoning for a model whose template's reasoning rule isn't pinned. Pinned rules (keep, drop at a boundary, none, after the last final answer) are read from each model's template and tested against it rendered. | none | `v090-exact-detection.test.ts` ("templates that drop earlier reasoning"); `reasoning-rules.test.ts` |
+| E9.8 | detector | Cached input is summed per provider mapping, so a request with a cache hit reports the same total as without. | none | `v090-cached-input.test.ts` |
+| E9.9 | countapi | Claude on Anthropic's own API and Gemini on Google's Gemini API, with an API key, over HTTPS, are counted by the provider's count API; a login, OpenRouter, a cloud platform, another address, plain HTTP, or `countApi` `off` gets no count. A count never follows a redirect, so the key reaches no other origin. Gemini's key is only in `x-goog-api-key`. | `countApi` (`auto`) | `v090-count-api.test.ts` ("the count API's direct-key check", `a redirect is a count failure: the key never reaches the other origin`); `v090-count-api-gemini.test.ts` (likewise) |
+| E9.10 | countapi | The count is of the payload at the engine's `before_provider_request` handler: Claude's without output fields or a `thread` field, with its betas; Gemini's contents, system instruction and tools. It runs beside the request, given 2 s, never retried; a count still out at judging is late and a fallback sample; a 429 pauses counting (Retry-After or 60 s) and is never evidence; 3 other failures in a row turn it off with one notice. A payload is counted only when it ends as planned; the cache warmer's never. Above 1 MB of body only requests near the largest usage and the one before each are counted. | `countApi` (`auto`) | `v090-count-api.test.ts` |
+| E9.11 | countapi, detector | Claude: a response served by another model, or with fallbacks named and no model reported, is a fallback sample, and the gate doesn't drop; above 1 MB the request before is not counted in that case either. | none | `v090-count-api.test.ts :: served by another model, or fallbacks named with none reported: fallback samples, and the gate doesn't drop`, `above 1 MB, the request before isn't counted when it named fallbacks and its response named no model` |
+| E9.12 | countapi, detector | Gemini: a tool call with its `thoughtSignature` is allowed 16 a call appended on the surplus side of a delta only, and 8 a call in the history above the count on totals; any request holding an image is a fallback sample. | none | `v090-count-api-gemini.test.ts` |
+
 ## Every request: properties
 
 | ID | Module | Behaviour | Config (default) | Test |
@@ -282,7 +302,7 @@ describes the runs and the criteria.
 |---|---|
 | estimator | E3.1, E4.4 |
 | serializer | B1, D4, B2, RR |
-| detector | E3.2, E3.5, E3.6, E3.9, E3.10, E3.11, E3.12, E3.13, E5.3, E5.4, D22 |
+| detector | E3.2, E3.5, E3.6, E3.9, E3.10, E3.11, E3.12, E3.13, E5.3, E5.4, D22, E9.5–E9.8, E9.11, E9.12 |
 | state | E2.3, E3.3, E3.4, E3.7, E4.3, E6.5, D26.8, D26.11–D26.13 |
 | limits | E3.8, E3.10, E5.2, E5.6, E7.1–E7.12 |
 | planner | E2.1, E2.2, E2.6, E2.7, E2.8, E2.10, E2.11, E2.12, HID, E4.1, E4.2, E4.3, E4.4, E4.5, P2b, D26.8–D26.13, TC.1–TC.5, D22, D23 |
@@ -294,3 +314,5 @@ describes the runs and the criteria.
 | tools/notes, recall, search | E8.1, E4.6, E4.7 |
 | options | D3 |
 | entry, settings, telemetry | LOG, SET, BR |
+| tokenizers, exact | E9.1–E9.4 |
+| countapi | E9.9–E9.12 |

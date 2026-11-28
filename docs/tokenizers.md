@@ -84,6 +84,8 @@ overrides it (an unknown value of either is reported and ignored):
   Apache-2.0.
 - **`local`**: only bundled and already-cached files are used, and no request is ever made.
 - **`estimate`**: no tokenizer at all; every model is counted with the estimate.
+- **Pi's `--offline`:** under `auto`, the engine acts as under `local` and makes no request.
+  Offline with no file in place, it says so once, "counting <model> with the estimate (offline)".
 
 Files live in `<agent dir>/cache/penpi/tokenizers/`, named by their SHA-256.
 - **Checks:** a file is read once, and its bytes are used only when their size and hash match the
@@ -98,8 +100,37 @@ Files live in `<agent dir>/cache/penpi/tokenizers/`, named by their SHA-256.
   ever written.
 - **Several Pi processes** can download the same file at once. Each writes its own `.part` file and
   moves it into place once it checks out. A `.part` file left by a crash is removed after a day.
-- **Disk:** a user who visits every family keeps about 400 MB here. Nothing is evicted; delete the
+- **Disk:** one family's file is 2 to 32 MB, and a user who visits every family keeps about 415 MB
+  here. Nothing is evicted; delete the
   folder to reclaim the space, and files are downloaded again when needed.
+
+## Memory
+
+Each Pi process runs its own tokenizer, in a worker thread, one model family at a time. What it adds to the process, at its peak while loading and counting:
+
+| family | added memory |
+|---|---|
+| Gemma 4 | about 500 MB |
+| Inkling, Inkling 2 Small | about 400 MB |
+| GLM 5 | about 380 MB |
+| Qwen 3.5, 3.6 and 3.8 | about 330 MB |
+| GLM 4.5 to 4.7 | about 330 MB |
+| MiniMax M1, MiniMax M2 | about 300 to 310 MB |
+| Mistral 3, Mistral Large 3, Mistral Small 3.1, Mistral Nemo | about 280 to 290 MB |
+| Nemotron 3 Super, Nemotron 3 Nano, Nemotron 3.5 Super VL | about 285 MB |
+| Qwen 3, Qwen 3 Coder, Qwen 3 VL, Qwen 2.5 | about 230 to 270 MB |
+| Ling 3.1, Ling 2.6 | about 245 to 260 MB |
+| MiMo V2.5, V2.5 Pro, V2.6 | about 240 to 260 MB |
+| DeepSeek V3, R1, V3.1, V3.2, V4 and V4.1 Flash | about 225 to 230 MB |
+| OpenAI's o200k models (GPT-4o and later) | about 185 MB |
+| Kimi | about 170 MB |
+| OpenAI's cl100k models (GPT-4, GPT-3.5) | about 125 MB |
+| Mixtral | about 115 MB |
+
+- **It is freed** when the session ends, and when you switch to a model on another family or on the estimate. Two families are never loaded at once.
+- **The worker is capped** at 768 MB, so a tokenizer that misbehaves can't take Pi down. If it fails twice, that session goes back to the estimate, with a notice.
+- **Several Pi processes** each pay this once.
+- **To use none of it,** set `tokenizer` to `"estimate"`.
 
 ## Which models use them
 
@@ -126,6 +157,33 @@ Of pi-ai's 1,698 chat models, 847 (49.9%) have a file:
 - **left out:** MiniMax M3 (its license), Mistral Large 4 (license "other", with no terms to pin),
   and Nemotron Nano v2 and Cosmos.
 
+## Which models are counted exactly, and what the estimate misses
+
+The context engine counts a model's tokens in one of three ways.
+
+- **With the model's own tokenizer, exactly.** The models in the table above, once the file is in the cache. Under `tokenizer` `auto` (the default) the engine downloads it on first use, from the revision the table pins. Under `local` it uses only files already there, and you can place one by hand: the file named in the table, saved as `<agent dir>/cache/penpi/tokenizers/<sha256>`.
+- **With the provider's count service, exactly.** Claude on an Anthropic API key and Gemini on a Gemini API key, under `countApi` `auto` (the default). The count goes to the same provider as the request, with the same content (below, "Provider count APIs").
+- **With an estimate.** Every other model:
+  - Claude and Gemini through OpenRouter or a cloud platform;
+  - Grok;
+  - models with no public tokenizer;
+  - models whose name is only assumed to match a tokenizer (the assumed names above: the estimate's rules decide for them, and the tokenizer is used for the budget alone);
+  - any model whose file isn't in the cache under `local` or `estimate`.
+
+  Where it is something you can change or should know (offline, a download that failed, a file that didn't match its hash, a tokenizer that failed), the engine says so once per session and model: "context engine: counting <model> with the estimate (<reason>)". `/penpi doctor` shows the path and its reason for any model.
+
+**What the estimate misses.**
+- **Which servers:** some servers cut a request that is too long for them and don't say so. The ones known to do this are local servers, such as llama.cpp or Ollama run with a context size below the model's window.
+- **What the engine does:** it notices the cut from the usage the server reports, plans against the smaller window, and names the answers produced from cut requests.
+- **When it can be late:** when the server drops the oldest messages of a long session, the drop shows on one request only, as growth of a half to two thirds of what the request added. With exact counts that shortfall is clear. With the estimate it sits inside the estimate's honest error, so the warning can come one request later. In E2's `data.o200k.1m.silent-messages` that is after the fourth cut request instead of the third.
+
+**To avoid it:**
+- **Let the engine count exactly:** keep `tokenizer` at `auto`, or place the model's file.
+- **For Claude and Gemini,** use their own API key.
+- **On a local server,** give the engine the server's real context size with a `limitOverrides` entry (for Ollama, its `num_ctx`), so the engine cuts before the server has to.
+
+**What's planned:** more models counted exactly each release, and a way for a server to say when it cut, for a later release.
+
 ## Provider count APIs
 
 Claude and Gemini have no public tokenizer, so on a direct key their count APIs are their exact
@@ -134,16 +192,21 @@ path: the `countApi` setting in the `penpi` block, `"auto"` (default) or `"off"`
   OpenRouter, Bedrock, Vertex, Foundry or a proxy at another address stays on the estimate.
 - **What it sends:** each counted request's body, as the engine's `before_provider_request` handler
   sees it, to `count_tokens` at the same provider, with the request's betas and without its
-  output fields or a `thread` field. Counting is free. It runs beside the request, never before it.
+  output fields or a `thread` field: one count call per counted request, which is nearly every
+  request. Counting is free. It runs beside the request, never before it, and is given 2 seconds.
+- **Where the key goes:** only over HTTPS, to the provider's own API. A count never follows a
+  redirect, so the key never reaches another address.
 - **What it uploads:** most requests in full, about 4 MB a request at 1M tokens, where the request
   itself, threaded, sends only the new messages. Above 1 MB of body, only the requests near the
   largest usage, and the one before each, are counted.
-- **When it stops:** a 429 pauses it (Retry-After, or 60 s); three other failures in a row turn it
-  off for the session, with one notice naming the reason, a refused beta among them.
+- **When it stops:** the count endpoints have their own rate limits, and a 429 pauses counting
+  (Retry-After, or 60 s); three other failures in a row turn it off for the session, with one
+  notice naming the reason, a refused beta among them.
+- **To send nothing extra,** on a metered or slow link for example, set `countApi` to `"off"`.
 - **Gemini:** `countTokens` gets the request's contents, system instruction and tools, with the
   key in the `x-goog-api-key` header, never in the URL. Gemini 4 counts an image above what it
-  bills, so once an image is in the session, every request from then on is judged on the
-  estimate's rules. It counts a tool call that carries its
+  bills, so every request that holds an image is judged on the estimate's rules; once a cut drops
+  the image, counting is exact again. It counts a tool call that carries its
   `thoughtSignature` 8 tokens below billed: the allowance for that is on the surplus side only, and
   on totals it hides a truncation under 8 tokens a call in the history, about 1,600 tokens at 200
   calls. Flash counts exactly.
@@ -153,7 +216,7 @@ path: the `countApi` setting in the `penpi` block, `"auto"` (default) or `"off"`
 
 ## For 0.10.0: xAI's counter
 
-Not built in 0.9.0, and Grok stays on the estimate. Measured in 0.9.0's count checks:
+Not built, and Grok stays on the estimate. Measured:
 - `tokenize-text` counts text only, per model: `grok-4.3` and `grok-4.7` tokenize differently.
 - Billed input is the text plus a fixed preamble (about 187 tokens on `grok-4.3`, about 1,237 on
   `grok-4.7`), about 4 a message (1 after another user message), about 155 for tools, and 37 to 43
@@ -163,3 +226,11 @@ Not built in 0.9.0, and Grok stays on the estimate. Measured in 0.9.0's count ch
 - Only requests that append text alone could use it, about 6% of an agent session's requests.
 - The counter's cost is undocumented, and the checked key's rate limiter refused requests sooner
   than a per-minute window would.
+
+## Tests and the network
+
+`npm test` runs isolated: an empty home, no keys, and no request to a provider, so no test can
+carry a key. The tokenizer tests read files that `npm run setup:tokenizers` downloads from the npm
+registry and Hugging Face at pinned revisions, checked by hash. The count API tests answer from a
+local fake, and an engine test that reaches Anthropic's or Google's API fails. `npm run test:live`
+runs the live tests with your environment, and only with `PI_LIVE_E2E=1` set.
