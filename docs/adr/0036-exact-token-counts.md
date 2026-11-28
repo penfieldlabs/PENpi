@@ -47,7 +47,7 @@ deltas, with a tolerance of a few template tokens instead of a share of the esti
 
 - **Where:** Claude on Anthropic's own API and Gemini on Google's Gemini API, each with an API key, under `countApi`
   `auto` (the default). A login, OpenRouter, a cloud platform (Bedrock, Vertex, Foundry), a proxy at another address,
-  plain HTTP, or `countApi` `off` gets no count. A count never follows a redirect: fetch would carry the key to the new
+  plain HTTP, Pi's `--offline`, or `countApi` `off` gets no count. A count never follows a redirect: fetch would carry the key to the new
   origin.
 - **What it sends:** the payload at the engine's `before_provider_request` handler, to the same provider. Claude's
   `count_tokens` gets the body without its output fields, `metadata` or a `thread` field, with the request's betas as

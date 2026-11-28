@@ -189,7 +189,8 @@ The context engine counts a model's tokens in one of three ways.
 Claude and Gemini have no public tokenizer, so on a direct key their count APIs are their exact
 path: the `countApi` setting in the `penpi` block, `"auto"` (default) or `"off"`.
 - **Where it applies:** Anthropic's own API, or Google's Gemini API, with an API key. A login,
-  OpenRouter, Bedrock, Vertex, Foundry or a proxy at another address stays on the estimate.
+  OpenRouter, Bedrock, Vertex, Foundry, a proxy at another address, or Pi's `--offline` stays on
+  the estimate.
 - **What it sends:** each counted request's body, as the engine's `before_provider_request` handler
   sees it, to `count_tokens` at the same provider, with the request's betas and without its
   output fields or a `thread` field: one count call per counted request, which is nearly every

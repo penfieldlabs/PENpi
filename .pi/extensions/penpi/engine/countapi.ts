@@ -1,9 +1,11 @@
 /**
  * 0.9.0: the provider count APIs (design section 6), the exact path for the two families with no public tokenizer, on
  * a direct key: Claude's `count_tokens` (Anthropic's own API) and Gemini's `countTokens` (Google's Gemini API with an
- * API key). OpenRouter, the cloud platforms, a login and offline stay on the fallback path.
+ * API key). OpenRouter, the cloud platforms and a login stay on the fallback path.
  *
  * - **The setting:** `countApi` "auto" (default) or "off". "off" keeps every sample on the fallback rules.
+ * - **Offline** (Pi's `--offline`, which sets PI_OFFLINE): no count call, and each sample is judged as it would be
+ *   without the count API.
  * - **What is counted:** the payload as the engine's `before_provider_request` handler sees it, sent to the provider
  *   that gets the request, so no new party sees anything. A payload with an output limit of 1 (the cache warmer) is
  *   never counted. A payload is counted only when it matches the planned request, compared in one shape: the planned
@@ -438,6 +440,10 @@ export function installCountApi(core: EngineCore): void {
 
 	pi.on("before_provider_request", (event, ctx) => {
 		if ((opts.countApi ?? "auto") === "off" || off) return undefined;
+		if (/^(1|true|yes)$/i.test((opts.env ?? process.env).PI_OFFLINE ?? "")) {
+			stats.countApi.skipped.offline = (stats.countApi.skipped.offline ?? 0) + 1;
+			return undefined;
+		}
 		const payload = event.payload;
 		const sent = st.lastSent;
 		if (!isObject(payload) || !sent || sent.count) return undefined;

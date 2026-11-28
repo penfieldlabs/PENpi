@@ -143,6 +143,22 @@ describe("0.9.0: Claude's count_tokens, simulated", () => {
 		expect(s.lines.some((l) => l.includes("exactness gate"))).toBe(false);
 	});
 
+	it("offline (PI_OFFLINE): no count call, and each sample is judged as with the count API off", async () => {
+		// A provider that keeps only its limit: the fallback rules detect it, the same way in both sessions.
+		const sim = { silentLimit: 7_000, silentReport: "remainder" };
+		const offline = await countSession({ engine: { env: { PI_OFFLINE: "1" } }, sim });
+		await work(offline.s, 5);
+		expect(offline.calls).toEqual([]);
+		expect(offline.s.stats.countApi.skipped.offline).toBeGreaterThan(0);
+		expect(offline.s.lines.some((l) => l.includes("exactness gate"))).toBe(false);
+		const judged = (lines: string[]) => lines.filter((l) => l.includes("silent truncation"));
+		expect(judged(offline.s.lines).length).toBeGreaterThan(0);
+		await endExactSessions();
+		const off = await countSession({ engine: { countApi: "off" }, sim });
+		await work(off.s, 5);
+		expect(judged(offline.s.lines)).toEqual(judged(off.s.lines));
+	});
+
 	it("a constant excess beyond the tolerance (a later extension that redacts text) never sets the gate, and detects nothing", async () => {
 		const { s, calls } = await countSession({ count: { excess: () => 40 } });
 		await work(s, 3);

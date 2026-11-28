@@ -97,7 +97,7 @@ Claude and Gemini have no public tokenizer. On their own API keys, the engine as
 - **Your request is never held up:** the count runs alongside it, is given 2 seconds, and is never retried. If counting fails three times in a row, it is turned off for the session, with a notice saying why.
 - **Never to another address:** only over HTTPS, to Anthropic's or Google's own API, and a redirect is refused, so your key goes nowhere else.
 - **Gemini and images:** while a request holds an image, Gemini's count of it isn't used, and that request is judged as on the estimate; a session is counted exactly again once a cut drops the image.
-- **Not used** through OpenRouter, a login, or a cloud platform (Bedrock, Vertex, Foundry). Those stay on the estimate, and so does Grok.
+- **Not used** through OpenRouter, a login, a cloud platform (Bedrock, Vertex, Foundry) or offline (Pi's `--offline`). Those stay on the estimate, and so does Grok.
 - **To turn it off,** set `countApi` to `"off"`.
 
 #### Count uploads on Claude
