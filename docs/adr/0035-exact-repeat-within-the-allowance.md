@@ -212,7 +212,7 @@ call:
     content. A narrower form already failed the honest test ("Not adopted").
   - **The exact path reaches lag 3, with no margin,** computed from the same runs' true counts. The exactness gate sets
     early (calls 1 to 29 are append-only and exact), and growth is judged on raw deltas: call 30's shortfall (6,466 of
-    12,376 on v1.5.1; 6,780 of 12,523 on v1.4.0) is weak evidence, and call 47's 398 tokens (485 at call 45 on v1.4.0)
+    12,376 on v1.5.1; 6,780 of 12,523 on v1.4.0) is weak evidence, and call 47's 398 tokens (415 at call 45 on v1.4.0)
     complete the pair, so detection comes at 48 (46). The absolute bound takes none of the eight truncated calls: the
     dropped messages carry assistant text and templates, which it leaves out, and reported stays 300 to 9,800 tokens
     above the text count. The pair rests on call 30's evidence staying pending for 15 to 17 samples; nothing clears it,

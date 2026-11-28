@@ -15,6 +15,6 @@
 		"maxLag": 4,
 		"corpus": "4a080252f06caf63a525d7873c5d94d3c23887e0",
 		"until": "0.10.0",
-		"reason": "As on the v1.5.1 corpus (ADR 0035), on the upstream v1.4.0 corpus: truncations at calls 30, 31, 45 and 46, detection at 47, lag 4. Call 30 grows 5,743 for 12,523 appended (0.46, marginal); call 45 loses 485 tokens and grows 530 for 1,015 (0.52), which reads as honest growth; call 46 is a strong sample. The exact path detects at call 46 (lag 3)."
+		"reason": "As on the v1.5.1 corpus (ADR 0035), on the upstream v1.4.0 corpus: truncations at calls 30, 31, 45 and 46, detection at 47, lag 4. Call 30 grows 5,743 for 12,523 appended (0.46, marginal); call 45 loses 415 tokens and grows 600 for 1,015 (0.59), which reads as honest growth; call 46 is a strong sample. The exact path detects at call 46 (lag 3)."
 	}
 ]
