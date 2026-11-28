@@ -128,6 +128,9 @@ A model with no public tokenizer, or the estimate you chose, is not announced. `
   allowance can't make a resend count. On the upstream v1.5.1
   corpus (`dd30101cf`), E2's data.o200k.32k.silent-front passes at lag 3 (lag 4 before, against
   the limit 3), and its known-failure entry is removed.
+- **A review archive is byte-identical for the same commit.** `scripts/make-review-archive.sh`
+  added its manifest with the time of the run, so two builds of one commit differed. Every entry
+  now carries the commit's time, and an archive can be checked by building it again.
 
 ### Security
 - **Dependency updates:**

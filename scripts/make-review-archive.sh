@@ -17,12 +17,10 @@ output="${2:-$HOME/penpi-review-$(git rev-parse --short "${ref}").zip}"
 
 repo_root="$(git rev-parse --show-toplevel)"
 
-# Resolve the output to an absolute path BEFORE anything cd's. The manifest is
-# added from a temporary directory, so a relative path would resolve against
-# THAT directory: zip would silently create a second archive there, leaving the
-# real one without a manifest — which the required-file assertion then rejects,
-# deleting the archive and failing the release. The documented interface accepts
-# relative paths, so this belongs in the helper rather than at each call site.
+# Resolve the output to an absolute path BEFORE anything cd's: the script cd's to
+# the repository root, so a relative path would land there instead of where the
+# caller asked. The documented interface accepts relative paths, so this belongs
+# in the helper rather than at each call site.
 case "${output}" in
     /*) ;;
     *) output="${PWD}/${output}" ;;
@@ -67,9 +65,12 @@ cat > "${manifest_dir}/ARCHIVE_MANIFEST.json" <<MANIFEST
 }
 MANIFEST
 
+# One git archive call, the manifest added with --add-file: git gives every entry,
+# the manifest's too, the commit's time, so the same ref gives a byte-identical
+# archive on every run. Adding the manifest with zip afterwards stamped it with the
+# time of the run.
 rm -f "${output}"
-git archive --format=zip -o "${output}" "${ref}"
-( cd "${manifest_dir}" && zip -q "${output}" ARCHIVE_MANIFEST.json )
+git archive --format=zip --add-file="${manifest_dir}/ARCHIVE_MANIFEST.json" -o "${output}" "${ref}"
 
 # --- Assertions -------------------------------------------------------------
 # Anything matching these must never appear in a distributed archive. Each entry
