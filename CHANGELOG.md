@@ -9,6 +9,8 @@ not public yet, so these figures can't be checked from outside.
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-11-28
+
 ### Changed
 - **PENpi is on upstream Pi v1.6.0** (from v1.5.1). See Pi's own changelog
   (`packages/coding-agent/CHANGELOG.md`).
@@ -153,10 +155,15 @@ A model with no public tokenizer, or the estimate you chose, is not announced. `
     fourth cut request instead of the third, on the upstream v1.5.1 and v1.4.0 corpora.
   - **Why:** the drop shows on one request only, as growth of a half to two thirds of what was added,
     inside an estimate's honest error.
-  - **Exact counting meets the bar** on the same run.
+  - **Exact counting meets the bar** on the same run: lag 3 on both corpora.
+  - **A known limit of the fallback path only, by decision, until 0.10.0** (ADR 0035), where the
+    estimate's work moves.
   - **What to do:** see [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md): let the engine
     count exactly, use a direct key for Claude or Gemini, or give a local server's real context
     size as a `limitOverrides` entry.
+
+### Release gate
+- **It does not measure PENpi against upstream Pi v1.6.0:** the gate has no stock arm.
 
 ## [0.8.0] — 2026-11-23
 
