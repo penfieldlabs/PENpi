@@ -14,7 +14,8 @@ corpora (ADR 0035).
 
 Many models have a public tokenizer file, and two families without one, Claude and Gemini, have a free counting
 endpoint on their own API. With exact counts, the budget follows the real count, and growth can be judged on raw token
-deltas, with a tolerance of a few template tokens instead of a share of the estimate.
+deltas, with a tolerance of the template's tokens a message, plus 16, plus 10% of the append, instead of a share of
+the estimate.
 
 ## Decision
 
@@ -31,7 +32,7 @@ deltas, with a tolerance of a few template tokens instead of a share of the esti
   act as `local`. Every hop is HTTPS, at most 5 redirects, through Pi's HTTP settings. A file is used only when its size
   and SHA-256 match, and the tokenizer is built from exactly the bytes hashed. Files live in
   `<agent dir>/cache/penpi/tokenizers/`, named by their hash, and nothing is evicted.
-- **The worker** (`tokenizer-worker.mjs`, `counter.ts`): the tokenizer runs in a worker thread capped at 768 MB, one
+- **The worker** (`tokenizer-worker.mjs`, `counter.ts`): the tokenizer runs in a worker thread whose heap is capped at 768 MB, one
   family at a time, with no network, file system or crypto; the entry-graph check enforces its imports. Request counts
   jump the background count; chunks are sized by the family's measured rate to about 50 ms; a test holds the main
   thread's longest block under 100 ms. A crash or a watchdog miss restarts the worker once; a second failure puts the session on
@@ -104,6 +105,11 @@ is a fallback sample.
   a known limit until 0.10.0.
 - **E2's count API profiles,** simulated: Claude's small variable excess sets the gate in all 16 runs and its
   constant excess in none; Gemini's Flash and Gemini 4 profiles pass all 16 runs each, with no false detection.
+- **Appends the provider renders its own way:** E2's exact mode on GLM detected silent truncation on an honest
+  provider in `coding.glm.32k.silent-messages`, from two file writes whose JSON escapes the engine counted and GLM's
+  template doesn't render, and the near-mismatch DeepSeek run did the same. With such appends skipping exact growth,
+  neither does, and a truncating provider is still detected. A tool removed mid-session (`setActiveTools`) read as a
+  shortfall of its declaration, 419 tokens in the session test; an append with a system message now skips growth too.
 - **The honest test on exact counts** and the session tests (`v090-exact-*.test.ts`, `v090-count-api*.test.ts`) pin
   the rules above; BEHAVIOURS lists them under E9.
 

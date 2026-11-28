@@ -28,7 +28,7 @@ not public yet, so these figures can't be checked from outside.
 
 #### Exact token counts
 
-The context engine now counts many models' tokens exactly, with the model's own tokenizer, instead of estimating them. The budget, the cut and the notice before a cut follow the real count. Once a session's exact counts prove consistent with what the provider reports, the silent-truncation check judges each request's growth in tokens, with a tolerance of a few template tokens (ADR 0036). Models without a public tokenizer keep the estimate. `docs/tokenizers.md` lists which models are on which path.
+The context engine now counts many models' tokens exactly, with the model's own tokenizer, instead of estimating them. The budget, the cut and the notice before a cut follow the real count. Once a session's exact counts prove consistent with what the provider reports, the silent-truncation check judges each request's growth in tokens, with a tolerance of the template's tokens a message, plus 16, plus 10% of what the request added (ADR 0036). Models without a public tokenizer keep the estimate. `docs/tokenizers.md` lists which models are on which path.
 
 #### Memory
 
@@ -54,7 +54,7 @@ Each Pi process runs its own tokenizer, in a worker thread, one model family at 
 | Mixtral | about 115 MB |
 
 - **It is freed** when the session ends, and when you switch to a model on another family or on the estimate. Two families are never loaded at once.
-- **The worker is capped** at 768 MB, so a tokenizer that misbehaves can't take Pi down. If it fails twice, that session goes back to the estimate, with a notice.
+- **The worker's heap is capped** at 768 MB, so a tokenizer that misbehaves can't take Pi down. If it fails twice, that session goes back to the estimate, with a notice.
 - **Several Pi processes** each pay this once.
 - **To use none of it,** set `tokenizer` to `"estimate"` in the `penpi` block of your settings.
 

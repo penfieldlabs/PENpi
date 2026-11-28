@@ -128,7 +128,7 @@ Each Pi process runs its own tokenizer, in a worker thread, one model family at 
 | Mixtral | about 115 MB |
 
 - **It is freed** when the session ends, and when you switch to a model on another family or on the estimate. Two families are never loaded at once.
-- **The worker is capped** at 768 MB, so a tokenizer that misbehaves can't take Pi down. If it fails twice, that session goes back to the estimate, with a notice.
+- **The worker's heap is capped** at 768 MB, so a tokenizer that misbehaves can't take Pi down. If it fails twice, that session goes back to the estimate, with a notice.
 - **Several Pi processes** each pay this once.
 - **To use none of it,** set `tokenizer` to `"estimate"`.
 
