@@ -130,6 +130,8 @@ export function newCountApiStats(): CountApiStats {
 export interface CountApi {
 	/** Joins a settled count to its sample, before the detector judges it. */
 	apply: (sent: NonNullable<EngineCore["st"]["lastSent"]>) => void;
+	/** For the doctor: the count API this session's model is on, if any, and why it isn't counting when it isn't. */
+	status: () => { kind: CountTarget["kind"]; off?: string } | undefined;
 }
 
 type Json = Record<string, unknown>;
@@ -339,6 +341,9 @@ export function installCountApi(core: EngineCore): void {
 	let failures = 0;
 	let pausedUntil = 0;
 	let off: string | undefined;
+	/** The count API the model's requests resolved to, and whether the last request was offline. */
+	let active: CountTarget["kind"] | undefined;
+	let offline = false;
 	let notifyCtx: ExtensionContext | undefined;
 	/** The last request's count body, kept above COUNT_API_BIG_BODY in case the next one needs its delta. */
 	let previous:
@@ -440,8 +445,12 @@ export function installCountApi(core: EngineCore): void {
 
 	pi.on("before_provider_request", (event, ctx) => {
 		if ((opts.countApi ?? "auto") === "off" || off) return undefined;
-		if (/^(1|true|yes)$/i.test((opts.env ?? process.env).PI_OFFLINE ?? "")) {
+		offline = /^(1|true|yes)$/i.test((opts.env ?? process.env).PI_OFFLINE ?? "");
+		if (offline) {
 			stats.countApi.skipped.offline = (stats.countApi.skipped.offline ?? 0) + 1;
+			void target(ctx).then((t) => {
+				active = t?.kind;
+			});
 			return undefined;
 		}
 		const payload = event.payload;
@@ -456,6 +465,7 @@ export function installCountApi(core: EngineCore): void {
 		const model = ctx.model?.id ?? "";
 		// The count's own work starts after the hook returns: it never holds up the request.
 		void target(ctx).then((t) => {
+			active = t?.kind;
 			if (!t || st.lastSent !== sent || sent.count) return;
 			const { body, headers } = countBody(t.kind, payload, model);
 			const bytes = Buffer.byteLength(JSON.stringify(body));
@@ -513,6 +523,7 @@ export function installCountApi(core: EngineCore): void {
 	});
 
 	core.countApi = {
+		status: () => (active ? { kind: active, ...(off || offline ? { off: off ?? "offline" } : {}) } : undefined),
 		apply(sent) {
 			const slot = sent.count;
 			if (!slot) return;

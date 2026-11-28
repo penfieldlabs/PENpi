@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineStats } from "../../../../../.pi/extensions/penpi/engine/index.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
-import { createHarness, type Harness } from "../harness.ts";
+import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
 import { createContextEngine, newStats } from "./engine.ts";
 import {
 	endSession,
@@ -61,6 +61,8 @@ export async function exactSession(
 		window?: number;
 		sim?: Parameters<typeof installProviderSim>[1];
 		tools?: Array<(pi: ExtensionAPI) => void>;
+		/** Collects the UI's notices (the doctor's output among them). */
+		notices?: string[];
 	} = {},
 ): Promise<ExactSession> {
 	const stats = newStats();
@@ -84,7 +86,10 @@ export async function exactSession(
 		],
 	});
 	open.push({ harness, dir });
-	await harness.session.bindExtensions({});
+	const notices = options.notices;
+	await harness.session.bindExtensions(
+		notices ? { uiContext: createTestUiContext({ notify: (m) => notices.push(m) }) } : {},
+	);
 	const count = options.count;
 	const sim = installProviderSim(harness, {
 		...(count ? { countTokens: (parts: string[]) => parts.reduce((sum, p) => sum + count(p) + TEMPLATE, 0) } : {}),
