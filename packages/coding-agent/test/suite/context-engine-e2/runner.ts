@@ -17,7 +17,7 @@ import { loadCorpus } from "./corpus.ts";
 import { COUNT_API, countCallsMade, countEngineOptions, countSimOptions } from "./count-profile.ts";
 import type { EngineUnderTest } from "./engine-under-test.ts";
 import { ENGINE_TOKENIZER_DIR } from "./fetch-cousins.ts";
-import type { CountingPath } from "./known-failures.ts";
+import { type CountingPath, judgedPath } from "./known-failures.ts";
 import { evaluate, type RunMetrics } from "./metrics.ts";
 import { type MixName, planSession, type ToolTurn, toolResult } from "./mixes.ts";
 import { type ErrorStyle, installProviderSim, type SimCall, type TruncationStyle } from "./provider-sim.ts";
@@ -520,13 +520,16 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 			gateSetAt,
 			runtimeMs: Math.round(performance.now() - started),
 		});
-		// 0.9.0: an exact run whose truncated requests, up to the first detection, the estimate's growth rule judged in
-		// part (a count API's requests over 1 MB, a fallback sample) detected on the fallback path, and is recorded so.
-		if (metrics.path === "exact" && metrics.silent) {
-			const byEstimate = new Set((stats.growthChecks ?? []).map((g) => g.seq));
+		// 0.9.0: a count API run whose truncated requests, up to the first detection, the estimate's growth rule judged in
+		// part (the requests over 1 MB) detected on the fallback path, and is recorded so (judgedPath).
+		if (metrics.silent) {
 			const first = metrics.silent.engineDetectedAt[0] ?? Number.POSITIVE_INFINITY;
-			const judged = metrics.silent.at.filter((i) => i < first).map((i) => sim.calls[i].observed?.sentCount);
-			if (judged.some((seq) => seq !== undefined && byEstimate.has(seq))) metrics.path = "fallback";
+			metrics.path = judgedPath(
+				metrics.path,
+				Boolean(COUNT_API),
+				metrics.silent.at.filter((i) => i < first).map((i) => sim.calls[i].observed?.sentCount),
+				new Set((stats.growthChecks ?? []).map((g) => g.seq)),
+			);
 		}
 		const file = join(dir, `${config.id}.json`);
 		writeFileSync(file, JSON.stringify(metrics, null, 1));

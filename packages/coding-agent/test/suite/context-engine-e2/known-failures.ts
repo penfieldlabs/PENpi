@@ -11,6 +11,23 @@ import { fileURLToPath } from "node:url";
 export type CountingPath = "exact" | "fallback";
 export const COUNTING_PATHS: readonly CountingPath[] = ["exact", "fallback"];
 
+/**
+ * 0.9.0: under a count API profile, a silent run whose truncated requests, up to the first detection, the estimate's
+ * growth rule judged in part (the requests over 1 MB the provider's count skips) detected on the fallback path. A
+ * tokenizer's exact run keeps its path whatever reached the estimate's rules, so a fallback entry never covers it.
+ * `judged` holds the sequence number of each truncated request before the first detection; `byEstimate` those the
+ * estimate's growth rule judged.
+ */
+export function judgedPath(
+	path: CountingPath,
+	countApi: boolean,
+	judged: Array<number | undefined>,
+	byEstimate: ReadonlySet<number>,
+): CountingPath {
+	if (path !== "exact" || !countApi) return path;
+	return judged.some((seq) => seq !== undefined && byEstimate.has(seq)) ? "fallback" : path;
+}
+
 export interface KnownFailureEntry {
 	run: string;
 	/** The counting path the failure was measured on (the run's `path`). */

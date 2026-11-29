@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseCorpusPin } from "./corpus.ts";
 import {
+	judgedPath,
 	type KnownFailureEntry,
 	knownFailure,
 	loadKnownFailures,
@@ -172,6 +173,16 @@ describe("E2 known failures", () => {
 				knownFailure(run(id, { failing: ["C6"], lag: 4, corpus: PIN, path: "exact" }), entries, "0.9.0"),
 			).toBeNull();
 		}
+	});
+
+	it("a run's path: a count API run the estimate's growth rule judged in part reads fallback; a tokenizer's exact run never does", () => {
+		const byEstimate = new Set([47, 48]);
+		// Claude's count API at 1M: requests 47 and 48 are over 1 MB and judged on the estimate's rules.
+		expect(judgedPath("exact", true, [30, 31, 47, 48], byEstimate)).toBe("fallback");
+		expect(judgedPath("exact", true, [30, 31, undefined], byEstimate)).toBe("exact");
+		// The exact set: whatever reached the estimate's rules (before the gate, a fallback sample), it stays exact.
+		expect(judgedPath("exact", false, [30, 31, 47, 48], byEstimate)).toBe("exact");
+		expect(judgedPath("fallback", true, [30], new Set())).toBe("fallback");
 	});
 
 	it("does not cover the same failure on the other counting path, or on a run that records none; the summary names the path", () => {
