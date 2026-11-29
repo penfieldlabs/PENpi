@@ -128,6 +128,11 @@ export interface HarnessOptions {
 	 */
 	tempDir?: string;
 	/**
+	 * The working folder Pi is told (its system prompt and tools), when it isn't the working folder on disk. A fixed
+	 * name makes a session's requests the same on every machine, whatever its temp folder. Nothing is written there.
+	 */
+	cwd?: string;
+	/**
 	 * The package folder Pi's system prompt names for its docs and examples (PI_PACKAGE_DIR), set for this harness and
 	 * restored at cleanup. Default: the checkout's. A fixed one makes a session's requests the same from any checkout
 	 * path.
@@ -249,7 +254,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		agent,
 		sessionManager,
 		settingsManager,
-		cwd: tempDir,
+		cwd: options.cwd ?? tempDir,
 		modelRuntime: getModelRuntime(modelRegistry),
 		resourceLoader,
 		baseToolsOverride: toolMap,

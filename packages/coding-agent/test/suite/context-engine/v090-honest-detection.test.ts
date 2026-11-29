@@ -51,9 +51,10 @@
  *   by default), a provider kind the engine does not support yet. Those sessions are recorded, not failed: until the
  *   engine has a guard for rounding, a detection there is expected.
  *
- * Each session runs in a working folder of its own fixed name (penpi-honest-<mix>-<window>-<seed>-<reporter> under
- * the system's temp folder). The folder is in the system prompt, so a session's requests, and every figure, come out
- * the same on every run, and a session can be replayed. The records carry each call's reported usage and each
+ * Each session tells Pi a working folder of its own fixed name (/penpi-honest/work/<mix>-<window>-<seed>-<reporter>,
+ * which is never created; the harness's folder on disk is a new one under the system's temp folder). The folder is in
+ * the system prompt, so a session's requests, and every figure, come out the same on every run and every machine,
+ * whatever its temp folder, and a session can be replayed. The records carry each call's reported usage and each
  * request's estimate, to compare two runs call for call.
  */
 
@@ -312,8 +313,9 @@ async function session(
 	let api: ExtensionAPI | undefined;
 	const harness = await createHarness({
 		// A fixed working folder per session, and a fixed package folder: both are in the system prompt, so the session's
-		// requests come out the same on every run and from any checkout path, and a session can be replayed.
-		tempDir: join(tmpdir(), `penpi-honest-${mix}-${window}-${seed}-${reporter}`),
+		// requests come out the same on every run, on any machine and from any checkout path, and a session can be
+		// replayed. Under the temp folder, its name moved with the machine's (a heavy run's is a new one each time).
+		cwd: `/penpi-honest/work/${mix}-${window}-${seed}-${reporter}`,
 		packageDir: HONEST_PACKAGE_DIR,
 		models: [{ id: profileModel(profile), contextWindow: window, maxTokens: 4_000 }],
 		settings: { compaction: { enabled: false } },
