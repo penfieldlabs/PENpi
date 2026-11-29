@@ -34,13 +34,26 @@ const thinking = (tokens: number, seed: number) => ({
 	thinkingSignature: "reasoning",
 });
 
-/** A tool that steers the session (a user message inside the tool loop), and one whose result holds an image. */
+let api: ExtensionAPI | undefined;
+
+/**
+ * A tool that steers the session (a user message inside the tool loop), one whose result holds an image, and one to
+ * take out of the tool list.
+ */
 function shapeTools(pi: ExtensionAPI): void {
+	api = pi;
+	pi.registerTool({
+		name: "lookup",
+		label: "lookup",
+		description: "Look something up.",
+		parameters: Type.Object({ q: Type.String() }),
+		execute: async (_id, { q }) => ({ content: [{ type: "text", text: `found ${q}` }], details: {} }),
+	});
 	pi.registerTool({
 		name: "steerwork",
 		label: "steerwork",
 		description: "Work, then the user steers.",
-		parameters: Type.Object({ seed: Type.Number() }),
+		parameters: Type.Object({ seed: Type.Number(), note: Type.Optional(Type.String()) }),
 		execute: async (_id, { seed }) => {
 			void pi.sendUserMessage(`Also check part ${seed}.`, { deliverAs: "steer" });
 			return { content: [{ type: "text", text: syntheticText(300, seed) }], details: {} };
@@ -105,7 +118,7 @@ async function think(
 	s: ExactSession,
 	seed: number,
 	shape: Shape = "prompt",
-	options: { short?: boolean; band?: boolean } = {},
+	options: { short?: boolean; band?: boolean; heavy?: boolean } = {},
 ): Promise<void> {
 	const base = seed * 10;
 	s.model.push(turn("work", base, { size: 1_200, seed: base }));
@@ -116,7 +129,11 @@ async function think(
 	}
 	s.model.push(
 		shape === "steer"
-			? turn("steerwork", base + 1, { seed: base + 1 })
+			? turn("steerwork", base + 1, {
+					seed: base + 1,
+					// A large argument: the steer's append is heavy with tool calls.
+					...(options.heavy ? { note: syntheticText(600, base + 1) } : {}),
+				})
 			: shape === "image"
 				? turn("look", base + 1, { seed: base + 1 })
 				: turn("work", base + 1, { size: 1_200, seed: base + 1 }),
@@ -165,6 +182,32 @@ describe("0.9.0: a template that drops earlier reasoning", () => {
 			expect(detections[0]).toBeGreaterThan(0);
 			expect(detections[0]).toBeLessThanOrEqual(2);
 		});
+
+	// After the gate sets, a boundary the exact rules hand to the estimate's rules (an append that skips exact growth).
+	for (const rule of ["drop", "after-final"] as const)
+		it(`${rule}, exact path after the gate: a tool-list change at each boundary is no evidence`, async () => {
+			const { s } = await session(rule, { path: "exact" });
+			await think(s, 1, "prompt", { short: true, band: true });
+			for (let i = 2; i <= 4; i++) await think(s, i, "prompt", { band: true });
+			expect(s.lines.some((l) => l.includes("exactness gate set"))).toBe(true);
+			const all = api!.getActiveTools();
+			for (let i = 5; i <= 8; i++) {
+				api!.setActiveTools(i % 2 ? all.filter((t) => t !== "lookup") : all);
+				await think(s, i, "prompt", { band: true });
+			}
+			expect(s.lines.some((l) => l.includes("exact growth not judged: a change to the tool list"))).toBe(true);
+			expect(judged(s)).toEqual([]);
+		});
+
+	it("drop, exact path after the gate: a steer whose append is heavy with tool calls is no evidence", async () => {
+		const { s } = await session("drop", { path: "exact" });
+		await think(s, 1, "prompt", { short: true, band: true });
+		for (let i = 2; i <= 4; i++) await think(s, i, "prompt", { band: true });
+		expect(s.lines.some((l) => l.includes("exactness gate set"))).toBe(true);
+		for (let i = 5; i <= 8; i++) await think(s, i, "steer", { band: true, heavy: true });
+		expect(s.lines.some((l) => l.includes("exact growth not judged: tool calls"))).toBe(true);
+		expect(judged(s)).toEqual([]);
+	});
 
 	it("keep: nothing is left unjudged, and an honest server is no evidence", async () => {
 		const { s } = await session("keep");

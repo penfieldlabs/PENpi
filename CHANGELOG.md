@@ -122,11 +122,13 @@ A model with no public tokenizer, or the estimate you chose, is not announced. `
 ### Fixed
 - **A reasoning model whose template drops earlier turns' reasoning is no longer read as truncating.**
   Many open models' chat templates render a turn's reasoning only after the last user message (Qwen 3,
-  Qwen 3.5 and 3.6, GLM-5 to 5.2 and 4.7, MiniMax M2, Nemotron 3, Gemma 4, Ling 2.6, DeepSeek V3.2),
+  Qwen3-VL Thinking, Qwen 3.5 and 3.6, GLM-5 to 5.2 and 4.7, MiniMax M2, Nemotron 3 and 3.5, Gemma 4,
+  Ling 2.6, DeepSeek V3.2),
   or after the last final answer (Kimi K2-Thinking, K2.5 and K2.6, gpt-oss). Pi sends that reasoning
   back, so at each new prompt, steer or final answer the server's count fell by what the template
   stopped rendering, and the growth check read it as silent truncation: on the estimate, and on the
-  exact path before its counts proved consistent. This has been so since the growth check began. From
+  exact path wherever such a request went to the estimate's rules (before its counts proved
+  consistent, or when special-token text in what it added sent it there). This has been so since the growth check began. From
   the model's pinned rule, the engine now leaves such a request's growth unjudged on the estimate's
   rules; exact growth judges it on the change in what the template renders. On openai-completions, a
   tool result with an image is a user message to these templates, and counts as such a boundary.

@@ -166,8 +166,8 @@ output such as `git diff --stat` bars can read that low.
 ## A reasoning model without a pinned rule, whose server drops earlier reasoning
 
 **The limit:** some servers stop counting a turn's reasoning once a new user message follows it, though Pi sends it
-back. The context engine knows this for the families whose chat templates it has read, and leaves those requests'
-growth unjudged. For a reasoning model with no pinned rule, the server's count can fall at a new user message by the
+back. For the families whose chat templates it has read, the context engine judges those requests on what the
+template renders, or, on the estimate, leaves their growth unjudged. For a reasoning model with no pinned rule, the server's count can fall at a new user message by the
 reasoning it dropped, and the estimate's growth check can read that as silent truncation. It is present in 0.8.0 too.
 
 **Who it affects:**
@@ -181,6 +181,10 @@ reasoning it dropped, and the estimate's growth check can read that as silent tr
 - **After a false detection,** `/penpi reset-limits` clears the window the engine learned from it.
 
 **What's planned:** a rule for these models, with a measurement, for a later release.
+
+**A related limit, for the pinned families on the estimate:** since a new prompt's growth is left unjudged there, a
+server that trims older history only at a new prompt, and is honest inside the tool loop, isn't detected. On the exact
+path it is: exact growth judges those requests.
 
 ## Extensions that change messages in Pi's `context` event
 
