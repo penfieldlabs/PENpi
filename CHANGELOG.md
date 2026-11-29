@@ -9,7 +9,7 @@ not public yet, so these figures can't be checked from outside.
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-11-28
+## [0.9.0] — 2026-11-29
 
 ### Changed
 - **PENpi is on upstream Pi v1.6.0** (from v1.5.1). See Pi's own changelog
@@ -189,6 +189,12 @@ A model with no public tokenizer, or the estimate you chose, is not announced. `
     size as a `limitOverrides` entry.
 
 ### Release gate
+- **PASS.** DeepSeek V4.1 Flash, 0.9.0 against 0.8.0 in the same run, measured on the release's
+  engine: 38 sessions (v2, v3-hard, v3-twostep-r2), 76 units, all valid, and no reruns were needed.
+  No substantive miss in either arm, and no compaction or summaries. Retrieval facts 173 of 173
+  against 175 of 175; user-stated facts 178 of 180 against 179 of 180, the misses a format and
+  wrapped answers; the session's rules followed in 30 of 30 sessions in both arms
+  (*unpublished*: the gate's runs are not public).
 - **It does not measure PENpi against upstream Pi v1.6.0:** the gate has no stock arm.
 
 ## [0.8.0] — 2026-11-23
