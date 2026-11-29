@@ -167,4 +167,13 @@ describe("engine settings (penpi block)", () => {
 		const keys = [...block.matchAll(/^\t(\w+)\?:/gm)].map((m) => m[1]);
 		expect(keys.sort()).toEqual([...PENPI_OWN_SETTINGS].sort());
 	});
+
+	it("validates silentDetection (auto | off) and warns on invalid values", () => {
+		expect(read({ silentDetection: "off" })).toEqual({ options: { silentDetection: "off" }, warnings: [] });
+		expect(read({ silentDetection: "auto" })).toEqual({ options: { silentDetection: "auto" }, warnings: [] });
+		expect(read({ silentDetection: "strict" })).toEqual({
+			options: {},
+			warnings: ['ignoring penpi.silentDetection="strict": "auto" or "off"'],
+		});
+	});
 });

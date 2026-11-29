@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionBoundaryDraft } from "@earendil-works/pi-coding-agent";
 import type { EngineCore } from "./core.ts";
 import { COUNT_API_TOLERANCE, GEMINI_SIGNED_CALL_ALLOWANCE, GEMINI_SIGNED_CALL_EXCESS } from "./countapi.ts";
-import { STATE_TYPE, type TruncatedTurn } from "./options.ts";
+import { pushBounded, STATE_TYPE, type TruncatedTurn } from "./options.ts";
 import type { ModelState } from "./state.ts";
 import type { TemplateTokens } from "./tokenizers/reasoning.ts";
 
@@ -451,7 +451,7 @@ export function installDetector(core: EngineCore): void {
 			);
 		}
 		const sample = reported / sent.estimate;
-		stats.calibrationSamples.push(sample);
+		pushBounded(stats.calibrationSamples, sample);
 		// Silent truncation. A provider that drops part of an oversized request reports less than it
 		// was sent. Between two consecutive requests whose message list only grew, reported usage must
 		// grow by about what was appended (text only: image costs differ too much between providers).
@@ -475,7 +475,10 @@ export function installDetector(core: EngineCore): void {
 		const settledAtMax = max > 0 && state.samples >= opts.silentSettledSamples;
 		// 0.9.0: detection on exact counts (design section 5). The gate, then exact growth on raw deltas, the absolute
 		// bound and the reversed exact repeat; a sample they don't judge falls to the fallback rules below.
-		const exact = judgeExact(state, sent, reported, prev, switched);
+		const exact =
+			opts.silentDetection === "off"
+				? { path: false, strong: false }
+				: judgeExact(state, sent, reported, prev, switched);
 		const exactPath = exact.path;
 		// Both requests, for the log: shape (12 hex) and estimate, this one's and the maximum-setter's.
 		const requests = () =>
@@ -493,7 +496,9 @@ export function installDetector(core: EngineCore): void {
 		// append-only predecessor) are skipped and do not reset the count.
 		// A request right after an answer cut at the output limit is never evidence on its own: what the
 		// provider counts of a cut answer is provider-specific. It cannot clear evidence either.
-		if (sent.afterLengthStop) {
+		if (opts.silentDetection === "off") {
+			// Silent-truncation detection disabled for this session; ratio calibration still proceeds.
+		} else if (sent.afterLengthStop) {
 			marginal = true;
 			log("length stop: the next usage sample is not judged for truncation");
 		} else if (switched && !reference) {
@@ -527,7 +532,7 @@ export function installDetector(core: EngineCore): void {
 			// most 1. A ratio below 1 still applies.
 			const slack = reference ? sent.slack - reference.slack : sent.appendedSlack;
 			const judged = Math.max(0, (grow / ratioBefore - slack) * Math.min(ratioBefore, 1));
-			stats.growthChecks.push({ seq: sent.seq, grow, delta, reference: reference !== undefined });
+			pushBounded(stats.growthChecks, { seq: sent.seq, grow, delta, reference: reference !== undefined });
 			const shown = `${Math.round(grow)} tokens appended, reported usage ${delta >= 0 ? "+" : ""}${delta}`;
 			// An honest provider cannot report the same or less after text was appended, however little.
 			if (delta <= 0 && grow >= opts.silentZeroGrowthFloor) {
@@ -555,6 +560,7 @@ export function installDetector(core: EngineCore): void {
 			}
 		}
 		if (
+			opts.silentDetection !== "off" &&
 			!suspect &&
 			!exactPath &&
 			!sent.afterLengthStop &&
@@ -566,6 +572,7 @@ export function installDetector(core: EngineCore): void {
 			const lowest = Math.round((1 - opts.silentEstimateError) * reported);
 			suspect = `reported exactly the previous maximum ${reported} again, expected about ${Math.round(expected)} (accepted from ${lowest} to ${Math.round(1.6 * reported)}); ${requests()}`;
 		} else if (
+			opts.silentDetection !== "off" &&
 			!suspect &&
 			!exactPath &&
 			!sent.afterLengthStop &&

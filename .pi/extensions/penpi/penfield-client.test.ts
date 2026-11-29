@@ -1,4 +1,6 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PenfieldConfig } from "./config.ts";
 import { assertTrustedEndpoint, PENPI_VERSION, PenfieldClient, TokenManager, withTimeout } from "./penfield-client.ts";
@@ -288,5 +290,40 @@ describe("PENPI_VERSION", () => {
 	it("matches the extension's declared package version", async () => {
 		const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 		expect(PENPI_VERSION).toBe(pkg.version);
+	});
+});
+
+describe("TokenManager cross-account switch detection", () => {
+	const makeJwt = (sub: string) =>
+		`${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.sig`;
+
+	it("immediately adopts a different account written to the token store by another session", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-acct-switch-"));
+		const store = join(dir, "tokens.json");
+		const future = Date.now() + 3_600_000;
+		const tokenA = makeJwt("user-account-a");
+		const tokenB = makeJwt("user-account-b");
+		try {
+			writeFileSync(store, JSON.stringify({ clientId: "c1", accessToken: tokenA, expiresAt: future }), {
+				mode: 0o600,
+			});
+			const tm = new TokenManager({
+				env: "prod",
+				apiBase: "https://api.penfield.app",
+				mcpUrl: "https://mcp.penfield.app/mcp",
+				authBase: "https://auth.penfield.app",
+				authMode: "deviceCode",
+				scope: "openid",
+				tokenStorePath: store,
+			});
+			expect(await tm.getAccessToken()).toBe(tokenA);
+			// Another session logs in as account B and overwrites the token store.
+			writeFileSync(store, JSON.stringify({ clientId: "c2", accessToken: tokenB, expiresAt: future }), {
+				mode: 0o600,
+			});
+			expect(await tm.getAccessToken()).toBe(tokenB);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

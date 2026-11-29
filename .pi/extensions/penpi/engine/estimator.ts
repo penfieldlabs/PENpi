@@ -469,10 +469,28 @@ export function setDefaultImageTokens(value: number): void {
 	defaultImageTokens = value;
 }
 
+/** Format a bashExecution message identically to Pi's bashExecutionToText (convertToLlm). */
+export function formatBashExecution(m: {
+	command?: string;
+	output?: string;
+	cancelled?: boolean;
+	exitCode?: number | null;
+	truncated?: boolean;
+	fullOutputPath?: string;
+}): string {
+	let text = `Ran \`${m.command ?? ""}\`\n`;
+	text += m.output ? `\`\`\`\n${m.output}\n\`\`\`` : "(no output)";
+	if (m.cancelled) text += "\n\n(command cancelled)";
+	else if (m.exitCode !== null && m.exitCode !== undefined && m.exitCode !== 0)
+		text += `\n\nCommand exited with code ${m.exitCode}`;
+	if (m.truncated && m.fullOutputPath) text += `\n\n[Output truncated. Full output: ${m.fullOutputPath}]`;
+	return text;
+}
+
 /** Estimated image tokens: Anthropic's width x height / 750, at most 1,600 after its resize. */
-export function imageTokens(image: { data: string }): number {
+export function imageTokens(image: { data: string }, fallbackImageTokens = defaultImageTokens): number {
 	const size = imageSize(image.data);
-	return size ? Math.max(85, Math.min(1_600, Math.ceil((size.width * size.height) / 750))) : defaultImageTokens;
+	return size ? Math.max(85, Math.min(1_600, Math.ceil((size.width * size.height) / 750))) : fallbackImageTokens;
 }
 
 export type Block = {
@@ -485,13 +503,17 @@ export type Block = {
 };
 
 /** Tokens of a message's content blocks; `count` prices text (the estimate by default, or exact counts). */
-export function blocksTokens(content: unknown, count: (text: string) => number = textTokens): number {
+export function blocksTokens(
+	content: unknown,
+	count: (text: string) => number = textTokens,
+	fallbackImageTokens = defaultImageTokens,
+): number {
 	if (typeof content === "string") return count(content);
 	if (!Array.isArray(content)) return 0;
 	let tokens = 0;
 	for (const block of content as Block[]) {
 		if (block.type === "text") tokens += count(block.text ?? "");
-		else if (block.type === "image") tokens += imageTokens(block as { data: string });
+		else if (block.type === "image") tokens += imageTokens(block as { data: string }, fallbackImageTokens);
 		else if (block.type === "thinking") tokens += count(block.thinking ?? "");
 		else if (block.type === "toolCall") tokens += count(`${block.name} ${JSON.stringify(block.arguments ?? {})}`) + 8;
 	}
@@ -501,24 +523,35 @@ export function blocksTokens(content: unknown, count: (text: string) => number =
 export const tokenCache = new WeakMap<object, number>();
 
 /**
- * Estimated tokens of one message (cached per message object; session messages are immutable). With `count`, the
- * same rules with text priced by it (exact counts), not cached here.
+ * Estimated tokens of one message (cached per message object; session messages are immutable). With `count` or a
+ * custom `fallbackImageTokens`, prices without mutating module-global cache state.
  */
-export function messageTokens(message: AgentMessage, count?: (text: string) => number): number {
-	if (count) return messageTokensWith(message, count);
+export function messageTokens(
+	message: AgentMessage,
+	count?: (text: string) => number,
+	fallbackImageTokens?: number,
+): number {
+	const imgFallback = fallbackImageTokens ?? defaultImageTokens;
+	if (count || (fallbackImageTokens !== undefined && fallbackImageTokens !== defaultImageTokens))
+		return messageTokensWith(message, count ?? textTokens, imgFallback);
 	const cached = tokenCache.get(message);
 	if (cached !== undefined) return cached;
-	const tokens = messageTokensWith(message, textTokens);
+	const tokens = messageTokensWith(message, textTokens, imgFallback);
 	tokenCache.set(message, tokens);
 	return tokens;
 }
 
-function messageTokensWith(message: AgentMessage, count: (text: string) => number): number {
+function messageTokensWith(
+	message: AgentMessage,
+	count: (text: string) => number,
+	fallbackImageTokens: number,
+): number {
 	const m = message as Record<string, unknown> & { role: string };
+	if (m.role === "bashExecution" && m.excludeFromContext) return 0;
 	let tokens = 4;
 	switch (m.role) {
 		case "system": {
-			tokens += blocksTokens(m.content, count);
+			tokens += blocksTokens(m.content, count, fallbackImageTokens);
 			for (const section of Object.values((m.sections as Record<string, string | null>) ?? {})) {
 				if (section) tokens += count(section);
 			}
@@ -527,27 +560,28 @@ function messageTokensWith(message: AgentMessage, count: (text: string) => numbe
 			break;
 		}
 		case "toolResult":
-			tokens += count(String(m.toolName ?? "")) + blocksTokens(m.content, count);
+			tokens += count(String(m.toolName ?? "")) + blocksTokens(m.content, count, fallbackImageTokens);
 			break;
 		case "bashExecution":
-			tokens += count(`${m.command ?? ""}\n${m.output ?? ""}`);
+			tokens += count(formatBashExecution(m as Parameters<typeof formatBashExecution>[0]));
 			break;
 		case "compactionSummary":
 		case "branchSummary":
 			tokens += count(String(m.summary ?? "")) + 30;
 			break;
 		default:
-			tokens += blocksTokens(m.content, count);
+			tokens += blocksTokens(m.content, count, fallbackImageTokens);
 	}
 	return tokens;
 }
 
 /** Estimated image tokens in one message (images are left out of the silent-truncation evidence). */
-export function messageImageTokens(message: AgentMessage): number {
+export function messageImageTokens(message: AgentMessage, fallbackImageTokens = defaultImageTokens): number {
 	const content = (message as { content?: unknown }).content;
 	if (!Array.isArray(content)) return 0;
 	let tokens = 0;
-	for (const block of content as Block[]) if (block.type === "image") tokens += imageTokens(block as { data: string });
+	for (const block of content as Block[])
+		if (block.type === "image") tokens += imageTokens(block as { data: string }, fallbackImageTokens);
 	return tokens;
 }
 

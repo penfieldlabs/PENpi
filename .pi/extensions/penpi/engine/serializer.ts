@@ -20,8 +20,47 @@ export interface SerializeTarget {
 	converter?: string;
 }
 
-/** APIs whose converters the estimate models; any other API counts every block. */
-export const MODELLED_APIS = ["openai-completions", "anthropic-messages", "bedrock-converse-stream"] as const;
+/** Active Pi wire converters modeled by serializedParts. */
+export const MODELLED_APIS = [
+	"openai-completions",
+	"openai-responses",
+	"openai-codex-responses",
+	"azure-openai-responses",
+	"anthropic-messages",
+	"bedrock-converse-stream",
+	"google-generative-ai",
+	"google-vertex",
+	"mistral-conversations",
+] as const;
+
+const RESPONSES_APIS = new Set(["openai-responses", "openai-codex-responses", "azure-openai-responses"]);
+const GOOGLE_APIS = new Set(["google-generative-ai", "google-vertex"]);
+
+/** Strict base64 check matching google-shared.ts (isValidThoughtSignature). */
+function isValidBase64Signature(signature: string | undefined): boolean {
+	if (!signature || signature.length % 4 !== 0) return false;
+	return /^[A-Za-z0-9+/]+=*$/.test(signature);
+}
+
+/** Tool-result extra caption tokens for converters that wrap error/image tool results. */
+function toolResultExtraTokens(
+	message: AgentMessage,
+	target: SerializeTarget | undefined,
+	count: (text: string) => number,
+): number {
+	if (!target) return 0;
+	const api = target.converter ?? target.api;
+	const result = message as { isError?: boolean; content?: unknown; toolCallId?: string; toolName?: string };
+	if (api === "mistral-conversations") {
+		return result.isError ? count("[tool error] ") : 0;
+	}
+	if (GOOGLE_APIS.has(api)) {
+		const isGemini3OrNonGemini = !target.modelId.toLowerCase().includes("gemini") || /gemini-3/i.test(target.modelId);
+		const hasImages = Array.isArray(result.content) && (result.content as Block[]).some((b) => b.type === "image");
+		return hasImages && !isGemini3OrNonGemini ? count("Tool result image:") + 4 : 0;
+	}
+	return errorImageCaptionTokens(message, target, count);
+}
 
 /** openai-completions: the reasoning fields a thinking signature may name (OPENAI_COMPLETIONS_REASONING_FIELDS). */
 export const OPENAI_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"];
@@ -123,43 +162,69 @@ export function serializedParts(
 	message: AgentMessage,
 	target?: SerializeTarget,
 	count?: (text: string) => number,
+	fallbackImageTokens?: number,
 ): { tokens: number; reasoning: number; asText?: number } {
-	const all = messageTokens(message, count);
+	const all = messageTokens(message, count, fallbackImageTokens);
 	const textTokens = count ?? estimateText;
 	const role = message.role;
-	if (role === "toolResult")
-		return { tokens: all + errorImageCaptionTokens(message, target, textTokens), reasoning: 0 };
+	if (role === "bashExecution") {
+		return (message as { excludeFromContext?: boolean }).excludeFromContext
+			? { tokens: 0, reasoning: 0 }
+			: { tokens: all, reasoning: 0 };
+	}
+	if (role === "toolResult") return { tokens: all + toolResultExtraTokens(message, target, textTokens), reasoning: 0 };
 	if (role !== "assistant" && role !== "user") return { tokens: all, reasoning: 0 };
 	const content = (message as { content?: unknown }).content;
+	// Universal transform-messages.ts rule: errored or aborted assistant turns are dropped on every API.
+	if (role === "assistant") {
+		const assistant = message as AssistantMessage;
+		if (assistant.stopReason === "error" || assistant.stopReason === "aborted") return { tokens: 0, reasoning: 0 };
+	}
 	const modelled = !!target && (MODELLED_APIS as readonly string[]).includes(target.converter ?? target.api);
 	if (!modelled) {
-		const reasoning =
-			role === "assistant" && Array.isArray(content)
-				? (content as Block[]).reduce(
-						(sum, b) => sum + (b.type === "thinking" ? textTokens(b.thinking ?? "") : 0),
-						0,
-					)
-				: 0;
-		return { tokens: all, reasoning };
+		if (role === "assistant" && Array.isArray(content)) {
+			const assistant = message as AssistantMessage;
+			const sameModel =
+				!target ||
+				(assistant.provider === target.provider &&
+					assistant.api === target.api &&
+					assistant.model === target.modelId);
+			let droppedThinking = 0;
+			let reasoning = 0;
+			for (const b of content as Block[]) {
+				if (b.type !== "thinking") continue;
+				const t = textTokens(b.thinking ?? "");
+				if (!sameModel) droppedThinking += t;
+				else reasoning += t;
+			}
+			return { tokens: Math.max(0, all - droppedThinking), reasoning };
+		}
+		return { tokens: all, reasoning: 0 };
 	}
 	const api = target!.converter ?? target!.api;
+	const isResponses = RESPONSES_APIS.has(api);
+	const isGoogle = GOOGLE_APIS.has(api);
+	const isMistral = api === "mistral-conversations";
 	if (role === "user") {
-		// D4: openai-completions sends string content as it is, blank included.
+		// anthropic-messages drops blank user string content; the other converters send it as-is.
 		if (typeof content === "string")
 			return content.trim().length > 0 || api !== "anthropic-messages"
 				? { tokens: all, reasoning: 0 }
 				: { tokens: 0, reasoning: 0 };
 		const blocks = Array.isArray(content) ? (content as Block[]) : [];
+		const keepBlankText = isResponses || isGoogle || isMistral;
 		let tokens = 0;
 		let kept = 0;
 		for (const b of blocks) {
-			// D4: openai-completions drops only empty text blocks; the others drop blank ones.
 			const text = b.text ?? "";
-			if (b.type === "text" && (api === "openai-completions" ? text.length > 0 : text.trim().length > 0)) {
+			if (
+				b.type === "text" &&
+				(keepBlankText || (api === "openai-completions" ? text.length > 0 : text.trim().length > 0))
+			) {
 				tokens += textTokens(text);
 				kept++;
 			} else if (b.type === "image") {
-				tokens += imageTokens(b as { data: string });
+				tokens += imageTokens(b as { data: string }, fallbackImageTokens);
 				kept++;
 			}
 		}
@@ -168,20 +233,16 @@ export function serializedParts(
 		return { tokens: 4 + tokens, reasoning: 0 };
 	}
 	const assistant = message as AssistantMessage;
-	if (assistant.stopReason === "error" || assistant.stopReason === "aborted") return { tokens: 0, reasoning: 0 };
 	const sameModel =
 		assistant.provider === target!.provider && assistant.api === target!.api && assistant.model === target!.modelId;
 	const blocks = (Array.isArray(content) ? content : []) as Array<
-		Block & { thinkingSignature?: string; redacted?: boolean }
+		Block & { thinkingSignature?: string; textSignature?: string; thoughtSignature?: string; redacted?: boolean }
 	>;
 	let text = 0;
 	let tools = 0;
 	let reasoning = 0;
 	let thinkingAsText = 0;
 	let kept = 0;
-	// D4 (openai-completions): Pi attaches reasoning_details from the first thinking signature that holds them,
-	// whatever the thinking text (empty included) and also with requiresThinkingAsText; failing that, from
-	// the tool calls' thoughtSignature (legacy encrypted reasoning). Same-model only (transformMessages).
 	let details = 0;
 	let openaiThinking = 0;
 	let openaiField = false;
@@ -190,30 +251,64 @@ export function serializedParts(
 		if (signed) details = textTokens(signed.thinkingSignature!);
 		else
 			for (const b of blocks)
-				if (b.type === "toolCall" && isLegacyEncryptedDetail((b as { thoughtSignature?: string }).thoughtSignature))
-					details += textTokens((b as { thoughtSignature?: string }).thoughtSignature!);
-		// Without reasoning_details, the first non-empty thinking block's signature names the reasoning field.
+				if (b.type === "toolCall" && isLegacyEncryptedDetail(b.thoughtSignature))
+					details += textTokens(b.thoughtSignature!);
 		const first = blocks.find((b) => b.type === "thinking" && (b.thinking ?? "").trim().length > 0);
 		openaiField = !!first?.thinkingSignature && OPENAI_REASONING_FIELDS.includes(first.thinkingSignature);
 	}
 	for (const b of blocks) {
 		if (b.type === "text") {
-			if ((b.text ?? "").trim().length === 0) continue;
-			text += textTokens(b.text ?? "");
-			kept++;
+			const body = b.text ?? "";
+			if (isResponses) {
+				// Responses API serializes all output_text blocks, including blank/empty ones.
+				text += textTokens(body);
+				kept++;
+			} else if (isGoogle) {
+				const validSig = sameModel && isValidBase64Signature(b.textSignature);
+				if (body.trim().length === 0 && !validSig) continue;
+				text += textTokens(body);
+				if (validSig) reasoning += textTokens(b.textSignature!);
+				kept++;
+			} else {
+				if (body.trim().length === 0) continue;
+				text += textTokens(body);
+				kept++;
+			}
 		} else if (b.type === "toolCall") {
 			tools += textTokens(`${b.name} ${JSON.stringify(b.arguments ?? {})}`) + 8;
+			if (isGoogle && sameModel && isValidBase64Signature(b.thoughtSignature)) {
+				reasoning += textTokens(b.thoughtSignature!);
+			}
 			kept++;
 		} else if (b.type === "thinking") {
-			// transformMessages (Pi 1.4.0): thinking from another model is dropped, redacted or not.
+			// transformMessages drops cross-model thinking on every API.
 			if (!sameModel) continue;
 			const thinking = b.thinking ?? "";
 			const signature = b.thinkingSignature;
 			const signed = !!signature && signature.trim().length > 0;
+			if (isResponses) {
+				// Responses API only replays same-model thinking blocks that carry a serialized ResponseReasoningItem signature.
+				if (signed) {
+					reasoning += textTokens(signature!);
+					kept++;
+				}
+				continue;
+			}
+			if (isGoogle) {
+				const validSig = isValidBase64Signature(signature);
+				if (thinking.trim().length === 0 && !validSig) continue;
+				reasoning += textTokens(thinking) + (validSig ? textTokens(signature!) : 0);
+				kept++;
+				continue;
+			}
+			if (isMistral) {
+				if (thinking.trim().length === 0) continue;
+				reasoning += textTokens(thinking);
+				kept++;
+				continue;
+			}
 			if (b.redacted) {
-				// openai-completions has no redacted form; the others replay the opaque payload.
 				if (api === "openai-completions") continue;
-				// D4: anthropic-messages sends the block even without a payload; count when unsure.
 				if (signed || api === "anthropic-messages") {
 					reasoning += textTokens(signature ?? "");
 					kept++;
@@ -221,7 +316,6 @@ export function serializedParts(
 				continue;
 			}
 			if (thinking.trim().length === 0) {
-				// D4: anthropic-messages sends same-model empty thinking that carries a signature.
 				if (api === "anthropic-messages" && signed) {
 					reasoning += textTokens(signature!);
 					kept++;
@@ -233,17 +327,14 @@ export function serializedParts(
 				else openaiThinking += textTokens(thinking);
 				continue;
 			}
-			// anthropic-messages and bedrock: sent (as thinking when signed, else as text); reasoning either way.
+			// anthropic-messages and bedrock: sent as thinking when signed, else as text.
 			reasoning += textTokens(thinking);
 			kept++;
 		}
 	}
 	if (api === "openai-completions") {
-		// Thinking goes as reasoning_details when they exist (counted at the larger of the details and the
-		// thinking text: the details normally carry that text), else as the reasoning field its signature names.
 		if (details > 0) reasoning += thinkingAsText > 0 ? details : Math.max(details, openaiThinking);
 		else if (openaiField) reasoning += openaiThinking;
-		// "Skip assistant messages that have no content and no tool calls" (openai-completions.ts).
 		if (text === 0 && tools === 0 && thinkingAsText === 0) return { tokens: 0, reasoning: 0 };
 		return {
 			tokens: 4 + text + tools + reasoning + thinkingAsText,
@@ -256,7 +347,7 @@ export function serializedParts(
 }
 
 export function installSerializer(core: EngineCore): void {
-	const { st } = core;
+	const { st, opts } = core;
 	/** serializedParts for the current target, cached per message object. */
 	function parts(message: AgentMessage): { tokens: number; reasoning: number; asText?: number } {
 		let cache = st.serialCache.get(st.targetKey);
@@ -266,7 +357,7 @@ export function installSerializer(core: EngineCore): void {
 		}
 		let value = cache.get(message);
 		if (!value) {
-			value = serializedParts(message, st.target);
+			value = serializedParts(message, st.target, undefined, opts.defaultImageTokens);
 			cache.set(message, value);
 		}
 		return value;

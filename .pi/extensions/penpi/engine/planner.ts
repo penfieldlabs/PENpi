@@ -6,6 +6,7 @@ import type { EngineCore } from "./core.ts";
 import { appendedCounts, plannedTail } from "./countapi.ts";
 import {
 	type AgentMessage,
+	formatBashExecution,
 	imageSize,
 	imageTokens,
 	messageFloorSlack,
@@ -21,6 +22,7 @@ import {
 	NOTES_TOOL,
 	NOTICE_MARKER,
 	NOTICE_TYPE,
+	pushBounded,
 	RECALL_TOOL,
 	SEARCH_TOOL,
 	STATE_TYPE,
@@ -58,17 +60,26 @@ export interface CapDecision {
 
 export function cappable(message: AgentMessage): boolean {
 	if (message.role === "custom") return !message.customType.startsWith(STATE_TYPE);
+	if (message.role === "bashExecution") return !(message as { excludeFromContext?: boolean }).excludeFromContext;
 	return message.role === "toolResult" || message.role === "user";
 }
 
 export function contentBlocks(message: AgentMessage): Array<TextContent | ImageContent> {
+	if (message.role === "bashExecution") {
+		return [{ type: "text", text: formatBashExecution(message as Parameters<typeof formatBashExecution>[0]) }];
+	}
 	const content = (message as { content?: unknown }).content;
 	if (typeof content === "string") return [{ type: "text", text: content }];
 	return Array.isArray(content) ? (content as Array<TextContent | ImageContent>) : [];
 }
 
 /** Decide a cap for a unit over `maxUnit` provider tokens; text and images share the unit budget. */
-export function decideCap(message: AgentMessage, maxUnit: number, ratio: number): CapDecision | undefined {
+export function decideCap(
+	message: AgentMessage,
+	maxUnit: number,
+	ratio: number,
+	fallbackImageTokens?: number,
+): CapDecision | undefined {
 	if (!cappable(message)) return undefined;
 	const blocks = contentBlocks(message);
 	const text = blocks
@@ -76,7 +87,9 @@ export function decideCap(message: AgentMessage, maxUnit: number, ratio: number)
 		.map((b) => b.text)
 		.join("\n");
 	const textCost = textTokens(text) * ratio;
-	const images = blocks.flatMap((b, index) => (b.type === "image" ? [{ index, cost: imageTokens(b) * ratio }] : []));
+	const images = blocks.flatMap((b, index) =>
+		b.type === "image" ? [{ index, cost: imageTokens(b, fallbackImageTokens) * ratio }] : [],
+	);
 	const imageCost = images.reduce((sum, image) => sum + image.cost, 0);
 	if (textCost + imageCost <= maxUnit) return undefined;
 	const decision: CapDecision = {};
@@ -98,6 +111,22 @@ export function decideCap(message: AgentMessage, maxUnit: number, ratio: number)
 
 /** Render a capped copy of `message` (head/tail text and image placeholders, all pointing at the entry). */
 export function applyCap(message: AgentMessage, entryId: string, decision: CapDecision): AgentMessage {
+	if (message.role === "bashExecution") {
+		if (decision.chars === undefined) return message;
+		const bash = message as AgentMessage & { output?: string };
+		const output = bash.output ?? "";
+		if (output.length <= decision.chars) return message;
+		const head = Math.floor(decision.chars * 0.75);
+		const tail = decision.chars - head;
+		const marker =
+			`\n\n[context-engine: output characters ${head}-${output.length - tail} of ${output.length} are not shown here. ` +
+			`The full content is kept verbatim in session entry ${entryId}; read it with ` +
+			`${RECALL_TOOL}({ "entry": "${entryId}", "offset": ${head} }).]\n\n`;
+		return {
+			...message,
+			output: output.slice(0, head) + marker + output.slice(output.length - tail),
+		} as AgentMessage;
+	}
 	const blocks = contentBlocks(message);
 	const imageCount = blocks.filter((b) => b.type === "image").length;
 	const out: Array<TextContent | ImageContent> = [];
@@ -294,7 +323,7 @@ export function installPlanner(core: EngineCore): void {
 			return { entryId, message, out: message, tokens: core.sendTokens(message), startable: false, system: true };
 		let decision = st.decisions.get(entryId);
 		if (!decision && cappable(message)) {
-			decision = decideCap(message, core.maxUnitTokens(limits), ratio);
+			decision = decideCap(message, core.maxUnitTokens(limits), ratio, opts.defaultImageTokens);
 			if (decision) {
 				st.decisions.set(entryId, decision);
 				st.pendingDecisions[entryId] = decision;
@@ -673,8 +702,8 @@ export function installPlanner(core: EngineCore): void {
 			const plan = chooseCut(
 				branch,
 				seq,
-				system ? messageTokens(system) : 0,
-				(fixedAfter) => chooseStart(pricedNow, 0, fixedAfter, low, ratio, true),
+				system ? messageTokens(system, undefined, opts.defaultImageTokens) : 0,
+				(fixedAfter) => chooseStart(pricedNow, 0, fixedAfter, low, ratio, !recap && !reformat),
 				(start) => idx.items[start]?.entryId,
 			);
 			const fixedAfter = plan.fixedAfter;
@@ -960,7 +989,7 @@ export function installPlanner(core: EngineCore): void {
 			for (const m of sentMessages.slice(st.sentShape!.keys.length, shape.keys.length)) {
 				// What Pi sends, without any replayed reasoning (providers differ in counting it) or images.
 				const sent = core.parts(m);
-				const images = sent.tokens === 0 ? 0 : messageImageTokens(m);
+				const images = sent.tokens === 0 ? 0 : messageImageTokens(m, opts.defaultImageTokens);
 				appendedText += sent.tokens === 0 ? 0 : sent.tokens - sent.reasoning - images;
 				if (sent.tokens > 0) appendedSlack += messageFloorSlack(m);
 				appendedImages += images;
@@ -1039,7 +1068,7 @@ export function installPlanner(core: EngineCore): void {
 		if (uncounted && uncounted.length > 0) core.exact.background(uncounted);
 		if (exact !== undefined) stats.exact.samples++;
 		else if (core.exact.ready()) stats.exact.mixed++;
-		stats.sent.push({
+		pushBounded(stats.sent, {
 			estimate,
 			ratio: core.ratioFor(limits.key),
 			budget: limits.budget,
@@ -1047,8 +1076,10 @@ export function installPlanner(core: EngineCore): void {
 			...(priced !== undefined ? { priced: priced * core.ratioFor(limits.key) } : {}),
 			...(exact !== undefined ? { exact } : {}),
 		});
-		stats.pinTokens.push(core.requestPinTokens(sentMessages));
-		stats.handlerMs.push(performance.now() - started);
+		const pinTok = core.requestPinTokens(sentMessages);
+		if (pinTok > stats.maxPinTokens) stats.maxPinTokens = pinTok;
+		pushBounded(stats.pinTokens, pinTok);
+		pushBounded(stats.handlerMs, performance.now() - started);
 		st.lastRequestTokens = (priced ?? estimate) * core.ratioFor(limits.key);
 		core.updateStatus(ctx, limits);
 		if (result) return { messages: result };

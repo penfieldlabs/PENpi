@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { EngineCore } from "../core.ts";
 import { REPLAY_CHECK_PAIRS } from "../detector.ts";
-import { kTokens, STATE_TYPE } from "../options.ts";
+import { kTokens, pushBounded, STATE_TYPE } from "../options.ts";
 import { describeFaults } from "../recovery.ts";
 import type { Limits, ModelState } from "../state.ts";
 
@@ -57,7 +57,7 @@ export function installDoctor(core: EngineCore): void {
 			st.lastRequestTokens === undefined ? "" : ` · req ${kTokens(st.lastRequestTokens)}/${kTokens(limits.high)}`;
 		const faultFlag = core.faults ? "FAULTS ON · " : "";
 		const text = `${faultFlag}ctx ${kTokens(limits.window)}${model}${request} · ${currentSeq()} cuts · ratio ${core.ratioFor(limits.key).toFixed(2)}`;
-		stats.statusTexts.push(text);
+		pushBounded(stats.statusTexts, text);
 		ctx.ui.setStatus(STATE_TYPE, text);
 	}
 	core.updateStatus = updateStatus;
@@ -149,16 +149,18 @@ export function installDoctor(core: EngineCore): void {
 			countingLine(core, limits.key),
 			// Truncation by a server that reports no usage, or by less than about a quarter of each
 			// append, cannot be told from an honest request.
-			state.samples === 0 && (state.noUsage ?? 0) > 0
-				? `silent-truncation detection unavailable: no usage reported (${state.noUsage} answers without input usage)`
-				: `silent-truncation detection: on (judges requests that only grew; evidence is reported growth below ${Math.round(opts.silentShortfall * 100)}% of the append)`,
+			opts.silentDetection === "off"
+				? 'silent-truncation detection: off (setting silentDetection = "off")'
+				: state.samples === 0 && (state.noUsage ?? 0) > 0
+					? `silent-truncation detection unavailable: no usage reported (${state.noUsage} answers without input usage)`
+					: `silent-truncation detection: on (judges requests that only grew; evidence is reported growth below ${Math.round(opts.silentShortfall * 100)}% of the append)`,
 			`replayed reasoning: ${st.replayIgnored ? "ignored (left out of the budget)" : "counted"} for ${limits.key}${replayHint(limits.key, state)}`,
 			replayCheckLine(limits.key),
 			`learned windows:${learned.length ? `\n${learned.join("\n")}` : " none"}`,
 			`learned output: ${state.output.ceiling ? `provider ceiling ${n(state.output.ceiling)} (from ${state.output.ceilingSource === "error" ? "an output-limit error" : "length stops"})` : "no provider ceiling"}, ${state.output.raised ? `raised to ${n(state.output.raised)}` : "not raised"}${state.output.contextLimit ? `, output room bounded by a stated context of ${n(state.output.contextLimit)}` : ""}`,
 			`unit caps: one unit at most ${n(limits.maxUnit)} tokens (${Math.round(opts.maxUnitFraction * 100)}% of the budget); ${st.decisions.size} frozen decisions (${decisionsText} text, ${decisionsImages} with images replaced)`,
 			`window: #${currentSeq()}${st.lastRequestTokens === undefined ? "" : `, last request ${n(st.lastRequestTokens)} tokens (${Math.round((100 * st.lastRequestTokens) / limits.high)}% of the cut threshold)`}`,
-			`user-message pin: ${pinOpts ? `on (cap ${n(core.pinCap())} = min(${Math.round(pinOpts.capFraction * 100)}% of the window, ${n(pinOpts.capMaxTokens)}); sources ${pinOpts.sources.join(", ")}; unrecorded ${pinOpts.unrecordedSource}; last request carried ${n(stats.pinTokens.at(-1) ?? 0)} tokens, largest ${n(Math.max(0, ...stats.pinTokens))})` : "off"}`,
+			`user-message pin: ${pinOpts ? `on (cap ${n(core.pinCap())} = min(${Math.round(pinOpts.capFraction * 100)}% of the window, ${n(pinOpts.capMaxTokens)}); sources ${pinOpts.sources.join(", ")}; unrecorded ${pinOpts.unrecordedSource}; last request carried ${n(stats.pinTokens.at(-1) ?? 0)} tokens, largest ${n(Math.max(stats.maxPinTokens, ...stats.pinTokens))})` : "off"}`,
 			`pre-cut notice: ${opts.notice ? "on" : "off"}`,
 			`tool-call repairs: ${stats.toolCallRepairs === 0 ? "none" : `${stats.toolCallRepairs} requests (${[...st.repairsLogged].join(", ")})`}`,
 			`requests not matching the engine's record: ${st.alignMismatches === 0 ? "none" : `${st.alignMismatches} this session, sent uncut (another extension changing messages in "context"?)`}`,

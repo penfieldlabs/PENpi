@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { EngineCore } from "../core.ts";
-import { type Block, textOfContent, textTokens } from "../estimator.ts";
+import { type Block, formatBashExecution, textOfContent, textTokens } from "../estimator.ts";
 import { RECALL_TOOL, SEARCH_TOOL } from "../options.ts";
 import { lookupReadable, pairToolResults } from "./search.ts";
 
@@ -24,9 +24,12 @@ export function installRecall(core: EngineCore): void {
 			// What search hides, recall refuses, with the error of a missing entry: the answer doesn't say it exists.
 			if (!entry || !lookupReadable(entry, opts.hiddenCustomTypes))
 				throw new Error(`No readable entry ${params.entry}`);
+			const isBash = entry.type === "message" && (entry.message as { role?: string }).role === "bashExecution";
 			const content =
 				entry.type === "message"
-					? (entry.message as { content?: unknown }).content
+					? isBash
+						? formatBashExecution(entry.message as Parameters<typeof formatBashExecution>[0])
+						: (entry.message as { content?: unknown }).content
 					: entry.type === "custom_message"
 						? entry.content
 						: entry.type === "branch_summary"

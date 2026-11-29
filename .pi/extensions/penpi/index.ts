@@ -170,24 +170,52 @@ export interface PenpiDeps {
 	 * which then run without an engine.
 	 */
 	installEngine?: (pi: ExtensionAPI) => EngineHandle;
+	/** Minimum interval (ms) between background agent_end memory refreshes on zero-delta turns (default 10 min). */
+	refreshCooldownMs?: number;
 }
 
+const PENPI_DEDUPE_CHANNEL = "penpi:dedupe-probe";
+const registeredApis = new WeakSet<object>();
+
 export default async function penpi(pi: ExtensionAPI) {
-	// Dedupe guard: when PENpi is installed globally AND present project-locally (e.g.
-	// running inside the repo), pi discovers both copies in the same load pass.
-	//
-	// The guard must be armed for the DURATION of a load pass and disarmed afterwards:
-	// `/reload` re-imports every extension into the same process (jiti, moduleCache:false)
-	// against a brand-new runner, so a guard that stayed armed would skip registration
-	// entirely and leave the session with no PENpi and — since the fork disables
-	// compaction — no context management at all. session_start fires after the load pass,
-	// which is exactly when it is safe to disarm (see disarmDuplicateGuard).
+	// Deduplicate global + project-local copies discovered in the same session load pass.
+	// When pi.events is present (every real Pi session), probe the session's shared EventBus
+	// synchronously so concurrent AgentSessions stay isolated while same-pass duplicates skip.
+	if (registeredApis.has(pi)) {
+		if (process.env.PENPI_DEBUG === "1") console.error("[PENpi] already registered on this API — skipping duplicate");
+		return;
+	}
+	const events = (
+		pi as {
+			events?: {
+				emit?: (ch: string, data: unknown) => void;
+				on?: (ch: string, fn: (data: unknown) => void) => unknown;
+			};
+		}
+	).events;
+	if (typeof events?.emit === "function" && typeof events?.on === "function") {
+		const probe = { loaded: false };
+		events.emit(PENPI_DEDUPE_CHANNEL, probe);
+		if (probe.loaded) {
+			if (process.env.PENPI_DEBUG === "1")
+				console.error("[PENpi] already loaded in this session — skipping duplicate");
+			return;
+		}
+		events.on(PENPI_DEDUPE_CHANNEL, (data) => {
+			if (data && typeof data === "object") (data as { loaded?: boolean }).loaded = true;
+		});
+		registeredApis.add(pi);
+		await penpiCore(pi, defaultDeps());
+		return;
+	}
+	// Fallback for minimal test doubles without pi.events (disarmed on session_start).
 	const g = globalThis as { __PENPI_LOADED__?: boolean };
 	if (g.__PENPI_LOADED__) {
 		if (process.env.PENPI_DEBUG === "1") console.error("[PENpi] already loaded in this pass — skipping duplicate");
 		return;
 	}
 	g.__PENPI_LOADED__ = true;
+	registeredApis.add(pi);
 	await penpiCore(pi, defaultDeps());
 }
 
@@ -373,6 +401,8 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	let lastRefresh: { at: number; outcome: RefreshOutcome } | undefined;
 	let lastRefreshError: string | undefined;
 	let readFailed = false;
+	let lastMemoryReadAt = 0;
+	const refreshCooldownMs = deps.refreshCooldownMs ?? REFRESH_COOLDOWN_MS;
 	/** The session's orientation failed (connect, login or read): each run after it tries the read once (0.5.2). */
 	let orientFailed = false;
 	/** The orientation failed for want of a login: no read can succeed until /penpi login, so none is tried. */
@@ -597,21 +627,30 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		if (orientation !== undefined) event.systemPromptOptions.sections[BRIEFING_SECTION] = orientation;
 	});
 
-	// E8.14: after each run, read the memory again for the engine's next cut (never mid-run, one read at a time).
-	pi.on("agent_end", (_event, ctx) => {
+	// Refresh Penfield memory after a run when memory was mutated, recovery/healing is needed,
+	// or the refresh cooldown has elapsed; skip redundant RPCs on zero-delta turns.
+	pi.on("agent_end", (event, ctx) => {
 		if (!engine) return;
-		// 0.5.2: after a failed orientation, each run tries the read once; the briefing it brings is queued for the
-		// next cut, as a login's is (D20), so the prompt still changes only at a cut. Raw mode orients nothing on
-		// purpose: no read and no line.
 		const healing = orientation === undefined && !healed;
 		if (healing && !orientFailed) return;
 		if (refreshing) {
-			// One read at a time: the previous run's read is still going, so this run gets none of its own.
 			recordRefresh("skipped", "still running");
 			return;
 		}
 		if (healing && noLogin) {
 			recordRefresh("skipped", "not oriented");
+			return;
+		}
+		const eventMessages = (event as { messages?: unknown } | undefined)?.messages;
+		if (
+			Array.isArray(eventMessages) &&
+			!healing &&
+			!readFailed &&
+			!turnMutatedPenfield(eventMessages) &&
+			lastMemoryReadAt > 0 &&
+			Date.now() - lastMemoryReadAt < refreshCooldownMs
+		) {
+			recordRefresh("skipped", "no memory change");
 			return;
 		}
 		const c = client;
@@ -632,6 +671,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				const { awoken, reflection } = await readMemory(c);
 				if (generation !== refreshGeneration) return;
 				readFailed = false;
+				lastMemoryReadAt = Date.now();
 				const rawBriefing = extractBriefing(awoken.data) ?? awoken.text;
 				const cap = engine.sectionCap(ctx, BRIEFING_SECTION, MEMORY_SECTION_FRACTION, MEMORY_SECTION_MAX_TOKENS);
 				const key = refreshKey(rawBriefing, reflection.text, cap?.cap);
@@ -976,6 +1016,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		if (penpiCfg.displayBriefing) ctx.ui.notify(content, "info");
 
 		status.orientedAt = Date.now();
+		lastMemoryReadAt = status.orientedAt;
 		ctx.ui.notify(`PENpi: oriented from Penfield (${cfg.env}) — awaken + reflect loaded.`, "info");
 	}
 
@@ -1017,6 +1058,46 @@ export function disarmDuplicateGuard(): void {
  */
 /** D21: the longest shutdown waits for a Penfield read still running (a refresh) before disconnecting. */
 const REFRESH_SHUTDOWN_WAIT_MS = 2_000;
+
+/** Minimum interval between background agent_end Penfield refreshes on turns that did not write memory. */
+export const REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
+
+const PENFIELD_WRITE_TOOLS = new Set([
+	"store",
+	"update_memory",
+	"delete_memory",
+	"connect",
+	"disconnect",
+	"save_context",
+]);
+
+function isPenfieldWriteToolName(name: string): boolean {
+	const bare = name.replace(/^penfield[_:.-]/i, "").toLowerCase();
+	return PENFIELD_WRITE_TOOLS.has(bare);
+}
+
+/** True when any tool call or result in a completed turn invoked a Penfield memory-mutating tool. */
+export function turnMutatedPenfield(messages: unknown): boolean {
+	if (!Array.isArray(messages)) return false;
+	for (const message of messages) {
+		if (!message || typeof message !== "object") continue;
+		const m = message as { role?: string; toolName?: string; content?: unknown };
+		if (m.role === "toolResult" && typeof m.toolName === "string" && isPenfieldWriteToolName(m.toolName)) {
+			return true;
+		}
+		if (m.role === "assistant" && Array.isArray(m.content)) {
+			for (const block of m.content as Array<{ type?: string; name?: string; arguments?: unknown }>) {
+				if (block?.type !== "toolCall" || typeof block.name !== "string") continue;
+				if (isPenfieldWriteToolName(block.name)) return true;
+				if (block.name === "mcp" && block.arguments && typeof block.arguments === "object") {
+					const tool = (block.arguments as { tool?: unknown }).tool;
+					if (typeof tool === "string" && isPenfieldWriteToolName(tool)) return true;
+				}
+			}
+		}
+	}
+	return false;
+}
 
 /** 0.6.0: the longest startup waits for a token before an eager adapter loads (a refresh of an expired one). */
 const STARTUP_TOKEN_WAIT_MS = 10_000;

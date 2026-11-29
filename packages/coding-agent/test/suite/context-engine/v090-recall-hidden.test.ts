@@ -93,4 +93,98 @@ describe("0.9.0: context_recall refuses the entries context_search hides", () =>
 		expect(recallCall).toContain(`[result of read: entry ${resultId}, ${FILE.length} characters]`);
 		expect(recallCall).toContain(FILE);
 	});
+
+	it("handles bashExecution (!command) in capping, context_search, and context_recall, and refuses self-recall of lookup results", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-32k", contextWindow: 32_000, maxTokens: 4_000 }],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [createContextEngine({ stats: newStats(), silentDetection: "off" })],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		const bashId = harness.sessionManager.appendMessage({
+			role: "bashExecution",
+			command: "cat ops/deploy.log",
+			output: `DEPLOY_NEEDLE_7712=ok\n${"line of log output\n".repeat(3000)}`,
+			exitCode: 0,
+			cancelled: false,
+			truncated: false,
+			timestamp: Date.now(),
+		});
+		const excludedBashId = harness.sessionManager.appendMessage({
+			role: "bashExecution",
+			command: "echo SECRET_EXCLUDED_99",
+			output: "SECRET_EXCLUDED_99",
+			exitCode: 0,
+			cancelled: false,
+			truncated: false,
+			excludeFromContext: true,
+			timestamp: Date.now(),
+		});
+		const lookupResultId = harness.sessionManager.appendMessage({
+			role: "toolResult",
+			toolCallId: "old-lookup",
+			toolName: "context_search",
+			content: [{ type: "text", text: "previous search output" }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+
+		const model = scriptedModel(harness);
+		const replies: string[] = [];
+		let firstSentBash = "";
+		model.push(
+			(context) => {
+				const bashMsg = context.messages.find(
+					(m) =>
+						m.role === "user" &&
+						Array.isArray(m.content) &&
+						m.content.some((b) => b.type === "text" && b.text.includes("ops/deploy.log")),
+				);
+				if (bashMsg && bashMsg.role === "user" && Array.isArray(bashMsg.content)) {
+					firstSentBash = bashMsg.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+				}
+				return fauxAssistantMessage(
+					[fauxToolCall("context_search", { query: "DEPLOY_NEEDLE_7712", scope: "all" }, { id: "s1" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxToolCall("context_recall", { entry: bashId }, { id: "r1" })], {
+					stopReason: "toolUse",
+				});
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxToolCall("context_recall", { entry: excludedBashId }, { id: "r2" })], {
+					stopReason: "toolUse",
+				});
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxToolCall("context_recall", { entry: lookupResultId }, { id: "r3" })], {
+					stopReason: "toolUse",
+				});
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxText("done")]);
+			},
+		);
+		await harness.session.prompt("Check bash execution.");
+		const [searchBash, recallBash, recallExcluded, recallLookup] = replies;
+
+		// Large !command output was capped to stay under maxUnitFraction while keeping the command and recall pointer.
+		expect(firstSentBash).toContain("Ran `cat ops/deploy.log`");
+		expect(firstSentBash).toContain(`[context-engine: output characters`);
+		// context_search and context_recall both read the full bashExecution command + output verbatim.
+		expect(searchBash).toContain(bashId);
+		expect(searchBash).toContain("DEPLOY_NEEDLE_7712");
+		expect(recallBash).toContain("Ran `cat ops/deploy.log`");
+		expect(recallBash).toContain("DEPLOY_NEEDLE_7712=ok");
+		// Excluded !!command and engine lookup results are refused identically to missing entries.
+		expect(recallExcluded).toBe(`No readable entry ${excludedBashId}`);
+		expect(recallLookup).toBe(`No readable entry ${lookupResultId}`);
+	});
 });

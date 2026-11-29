@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EngineCore } from "../core.ts";
-import { type AgentMessage, textOfContent } from "../estimator.ts";
+import { type AgentMessage, formatBashExecution, textOfContent } from "../estimator.ts";
 import { RECALL_TOOL, SEARCH_TOOL } from "../options.ts";
 import { contributesMessages } from "../planner.ts";
 
@@ -42,7 +42,14 @@ function clip(text: string, max: number): string {
 export function lookupReadable(entry: SessionEntry, hiddenCustomTypes: readonly string[]): boolean {
 	if (!contributesMessages(entry)) return false;
 	if (entry.type === "custom_message") return !hiddenCustomTypes.includes(entry.customType);
-	if (entry.type === "message") return (entry.message as { role?: string }).role !== "system";
+	if (entry.type === "message") {
+		const message = entry.message as { role?: string; toolName?: string; excludeFromContext?: boolean };
+		if (message.role === "system") return false;
+		if (message.role === "bashExecution" && message.excludeFromContext) return false;
+		if (message.role === "toolResult" && (message.toolName === SEARCH_TOOL || message.toolName === RECALL_TOOL))
+			return false;
+		return true;
+	}
 	return true;
 }
 
@@ -156,7 +163,9 @@ export function installSearch(core: EngineCore): void {
 												: "",
 								)
 								.join("\n")
-						: textOfContent(message.content);
+						: message.role === "bashExecution"
+							? formatBashExecution(message as Parameters<typeof formatBashExecution>[0])
+							: textOfContent(message.content);
 				const call = message.role === "toolResult" ? callOfResult.get(entry.id) : undefined;
 				if (call) {
 					label = call.label;

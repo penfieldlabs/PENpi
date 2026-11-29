@@ -128,6 +128,7 @@ async function session(
 						makeClient: () => stubClient() as never,
 						ensureMcpEntry: () => "/tmp/penpi-briefing-test-mcp.json",
 						installEngine: install,
+						refreshCooldownMs: 0,
 					})
 			: (pi) => void install(pi),
 	];
@@ -610,6 +611,7 @@ describe("D25: the memory section is re-capped before the first request after th
 					penpiCore(pi, {
 						makeClient: () => stubClient() as never,
 						ensureMcpEntry: () => "/tmp/penpi-briefing-test-mcp.json",
+						refreshCooldownMs: 0,
 						installEngine: (api) => {
 							engine = installPenpiEngine(api, { registerCommand: false }, { settings: {}, env: {} });
 							return engine;

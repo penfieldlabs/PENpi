@@ -97,6 +97,8 @@ export interface EngineOptions {
 	ratioCeiling: number;
 	/** H1/G2: two reported counts within this fraction are "the same"; also the naming tolerance. */
 	plateauFlatness: number;
+	/** Silent-truncation detection mode: "auto" (default) or "off" (disable for proxies that misreport usage). */
+	silentDetection: "auto" | "off";
 	/**
 	 * Silent truncation: between two consecutive requests whose message list only grew, reported
 	 * usage must grow by at least this fraction of the appended text's expected tokens (images excluded).
@@ -323,6 +325,8 @@ export interface EngineStats {
 	limitResets: number;
 	/** Per request, the estimated tokens of the pinned user-message block it carried (0: none). */
 	pinTokens: number[];
+	/** Largest pinned user-message block seen in this session (survives ring-buffer trim of pinTokens). */
+	maxPinTokens: number;
 	/** Every pointering decision of a committed pin (cut seq, entry, mode change, reason). */
 	pinDecisions: Array<{ seq: number; id: string; from: string; to: string; why: string }>;
 	/** User messages whose input source was recorded, by source. */
@@ -341,6 +345,15 @@ export interface TruncatedTurn {
 	reported: number;
 	/** The answer came from a re-probe of a silent-learned window (the probe itself was truncated). */
 	probe?: boolean;
+}
+
+/** Maximum entries kept in per-request in-memory telemetry ring buffers. */
+export const MAX_STATS_SAMPLES = 500;
+
+/** Append to a bounded in-memory telemetry array, dropping oldest samples past `max`. */
+export function pushBounded<T>(arr: T[], value: T, max = MAX_STATS_SAMPLES): void {
+	arr.push(value);
+	if (arr.length > max) arr.splice(0, arr.length - max);
 }
 
 export function newStats(): EngineStats {
@@ -383,6 +396,7 @@ export function newStats(): EngineStats {
 		replayWarnings: [],
 		limitResets: 0,
 		pinTokens: [],
+		maxPinTokens: 0,
 		pinDecisions: [],
 		inputSources: {},
 	};
@@ -405,6 +419,7 @@ export const DEFAULTS: EngineOptions = {
 	ratioFloor: 0.8,
 	ratioCeiling: 6,
 	plateauFlatness: 0.02,
+	silentDetection: "auto",
 	silentShortfall: 0.25,
 	silentMinGrowth: 256,
 	silentZeroGrowthFloor: 64,

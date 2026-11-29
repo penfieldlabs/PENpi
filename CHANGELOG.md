@@ -9,6 +9,19 @@ not public yet, so these figures can't be checked from outside.
 
 ## [Unreleased]
 
+### Changed
+- **`cacheWarming` defaults to `"off"`** (and `enableInstallTelemetry` defaults to `false`). Idle sessions no longer send unprompted background cache-refresh requests. Users who rely on long pauses between turns and want Pi's idle cache keepalives to avoid cache-TTL misses can opt back in with `"cacheWarming": "idle"` in global `~/.pi/agent/settings.json`.
+- **Fail-closed offline tests:** direct `npx vitest run` invocations strip ambient provider API keys and refuse `~/.pi/agent/auth.json` reads/refreshes unless `PI_LIVE_E2E=1` is set; `test.sh` also disables npm update checks and blackholes outbound HTTP(S) proxy traffic to a dead local port.
+
+### Added
+- **`penpi.silentDetection` setting (`"auto" | "off"`):** allows disabling silent-truncation detection for sessions on custom proxies that misreport usage, while keeping ratio calibration active.
+
+### Fixed
+- **Complete wire-converter modeling (`serializer.ts`):** explicitly models `openai-responses`, `openai-codex-responses`, `azure-openai-responses`, `google-generative-ai`, `google-vertex`, and `mistral-conversations`, and hoists `stopReason === "error" | "aborted"` and cross-model thinking stripping across all APIs.
+- **Complete `bashExecution` (`!command`) contract:** `!command` outputs are now unit-capped like tool results, searchable via `context_search`, and recallable verbatim via `context_recall`, while excluded `!!command` turns cost 0 tokens and stay hidden. `context_recall` also refuses recalling `context_search`/`context_recall` result entries.
+- **Forced cuts preserve the window when below `lowWater`:** `planner.ts` no longer unconditionally drops the oldest turn on a forced cut (`recap` / header reformat).
+- **Penfield refresh & session hygiene:** throttles redundant `agent_end` `awaken`/`reflect` RPCs on zero-delta turns (refreshing on Penfield writes, failure recovery, or cooldown), detects cross-account switches in the token store immediately, deduplicates multi-session loading via `pi.events` instead of a process-global flag, removes module-global `defaultImageTokens` mutation, and bounds per-request in-memory telemetry arrays.
+
 ## [0.9.0] — 2026-11-29
 
 ### Changed

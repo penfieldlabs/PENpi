@@ -270,6 +270,20 @@ function newest(a: StoredTokens | undefined, b: StoredTokens | undefined): Store
 	return (b.expiresAt ?? 0) > (a.expiresAt ?? 0) ? b : a;
 }
 
+/** Extract the JWT `sub` claim without verification (used only to detect cross-account store switches). */
+export function tokenSubject(token: string | undefined): string | undefined {
+	if (!token) return undefined;
+	const parts = token.split(".");
+	if (parts.length !== 3 || !parts[1]) return undefined;
+	try {
+		const json = Buffer.from(parts[1], "base64url").toString("utf8");
+		const parsed = JSON.parse(json) as { sub?: unknown };
+		return typeof parsed.sub === "string" && parsed.sub.length > 0 ? parsed.sub : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 interface StoredTokens {
 	clientId?: string;
 	accessToken: string;
@@ -306,7 +320,27 @@ export class TokenManager {
 	async getAccessToken(): Promise<string> {
 		if (this.mem && this.mem.expiresAt - EXPIRY_SKEW_MS > Date.now()) {
 			if (this.loggedOut()) throw new Error(LOGIN_REQUIRED);
-			return this.mem.accessToken;
+			if (this.cfg.authMode !== "apiKey" && this.storeSeen) {
+				const onDisk = this.loadStore();
+				if (onDisk?.accessToken && onDisk.accessToken !== this.mem.accessToken) {
+					const accountChanged =
+						tokenSubject(onDisk.accessToken) !== tokenSubject(this.mem.accessToken) ||
+						(onDisk.clientId !== undefined &&
+							this.mem.clientId !== undefined &&
+							onDisk.clientId !== this.mem.clientId);
+					if (accountChanged) {
+						if (onDisk.expiresAt - EXPIRY_SKEW_MS > Date.now()) {
+							this.mem = onDisk;
+							return onDisk.accessToken;
+						}
+						this.mem = undefined;
+					} else if (onDisk.expiresAt > this.mem.expiresAt) {
+						this.mem = onDisk;
+						return onDisk.accessToken;
+					}
+				}
+			}
+			if (this.mem) return this.mem.accessToken;
 		}
 		if (this.inflight) return this.inflight;
 		this.inflight = this.acquire().finally(() => {

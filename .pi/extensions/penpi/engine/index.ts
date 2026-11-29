@@ -7,7 +7,7 @@ import type {
 import type { EngineCore } from "./core.ts";
 import { installCountApi } from "./countapi.ts";
 import { installDetector } from "./detector.ts";
-import { setDefaultImageTokens, textTokens } from "./estimator.ts";
+import { textTokens } from "./estimator.ts";
 import { installExact } from "./exact.ts";
 import { installHeader } from "./header.ts";
 import { installLimits } from "./limits.ts";
@@ -191,7 +191,6 @@ export function createContextEngine(
 	const pinOpts = opts.pinUserMessages as PinUserMessagesOptions | null;
 	const stats = opts.stats ?? newStats();
 	const log = (line: string) => opts.log?.(`[${opts.mode}] ${line}`);
-	setDefaultImageTokens(opts.defaultImageTokens);
 
 	// D1: fault injection is off unless asked for, and refused in production.
 	const env = opts.env ?? process.env;

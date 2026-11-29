@@ -5,6 +5,7 @@
  * as no longer used.
  */
 import { DEFAULTS, type EngineOptions, type PinSource, type PinUserMessagesOptions } from "./options.ts";
+import { MODELLED_APIS } from "./serializer.ts";
 
 /** Numeric settings: name, and the open-closed range a value must fall in. */
 const NUMBERS: Array<[keyof EngineOptions, number, number]> = [
@@ -67,6 +68,7 @@ const ENGINE_OTHER_SETTINGS = [
 	"serializeAs",
 	"replayedReasoning",
 	"reasoningOnlyContinuation",
+	"silentDetection",
 	"tokenizer",
 	"countApi",
 	"pinUserMessages",
@@ -263,12 +265,7 @@ export function engineOptionsFromSettings(
 		if (v) out[name] = v;
 	}
 	if (s.serializeAs !== undefined) {
-		const v = stringMap(
-			"serializeAs",
-			s.serializeAs,
-			["openai-completions", "anthropic-messages", "bedrock-converse-stream"],
-			warn,
-		);
+		const v = stringMap("serializeAs", s.serializeAs, MODELLED_APIS, warn);
 		if (v) out.serializeAs = v;
 	}
 	if (s.replayedReasoning !== undefined) {
@@ -279,6 +276,11 @@ export function engineOptionsFromSettings(
 		const v = s.reasoningOnlyContinuation;
 		if (v === "answer" || v === "continue") out.reasoningOnlyContinuation = v;
 		else warn(`ignoring ${label("reasoningOnlyContinuation")}=${JSON.stringify(v)}: "answer" or "continue"`);
+	}
+	if (s.silentDetection !== undefined) {
+		const v = s.silentDetection;
+		if (v === "auto" || v === "off") out.silentDetection = v;
+		else warn(`ignoring ${label("silentDetection")}=${JSON.stringify(v)}: "auto" or "off"`);
 	}
 	if (s.tokenizer !== undefined) {
 		const v = s.tokenizer;
