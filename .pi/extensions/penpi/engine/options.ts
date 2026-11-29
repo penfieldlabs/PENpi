@@ -222,6 +222,11 @@ export interface EngineOptions {
 		string,
 		{ entry: string; status?: "exact" | "assumed"; reasoning?: ReasoningRule; templateTokens?: TemplateTokens }
 	>;
+	/**
+	 * 0.9.0, E2 and tests only (not a setting): wait for every count before a request goes out, however long it takes,
+	 * so no request is planned on the estimate for want of time and a run's samples don't depend on the machine's speed.
+	 */
+	countWaitAll?: boolean;
 	/** 0.9.0, tests only (not a setting): starts the tokenizer worker in place of the real one. */
 	tokenizerWorker?: () => TokenizerWorker;
 	/** A telemetry report line, as the engine log writes it ("telemetry {json}"); the counting path's goes here. */

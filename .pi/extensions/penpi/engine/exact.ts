@@ -680,14 +680,17 @@ export function installExact(core: EngineCore): void {
 				if (misses.length === 0) return;
 				const chars = misses.reduce((sum, m) => sum + textsOf(m).reduce((s, t) => s + t.length, 0), 0);
 				const predicted = counter.predictMs(chars);
-				// A resume's first request, say: not waited for; counted in the background, newest first.
-				if (predicted > COUNT_WAIT_CAP_MS) {
+				// A resume's first request, say: not waited for; counted in the background, newest first (unless
+				// countWaitAll, E2's: every count waited for).
+				if (predicted > COUNT_WAIT_CAP_MS && !opts.countWaitAll) {
 					send([...misses].reverse(), "background");
 					return;
 				}
 				const call = send(misses, "request");
 				if (!call) return;
-				await Promise.race([call.done.catch(() => undefined), sleep(Math.max(COUNT_WAIT_MS, predicted))]);
+				await (opts.countWaitAll
+					? call.done.catch(() => undefined)
+					: Promise.race([call.done.catch(() => undefined), sleep(Math.max(COUNT_WAIT_MS, predicted))]));
 			} catch (error) {
 				log(`exact count error: ${error instanceof Error ? error.message : String(error)}`);
 			}

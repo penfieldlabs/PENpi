@@ -430,6 +430,19 @@ describe("0.9.0: the worker's failures, at session level", () => {
 		await prompt(s, [600], 3);
 		expect(s.stats.exact.samples).toBeGreaterThan(0);
 	});
+
+	it("countWaitAll (E2's): the same slow counts are waited for, and every request after the load is counted whole", async () => {
+		const s = await session("gpt-4o-test", {
+			count: o200kTokens,
+			engine: { countWaitAll: true, tokenizerWorker: () => fakeWorker({ delay: (n) => (n <= 3 ? 600 : 0) }) },
+		});
+		await prompt(s, [600], 1);
+		const before = s.stats.handlerMs.length;
+		const mixed = s.stats.exact.mixed;
+		await prompt(s, [1_000], 2);
+		expect(Math.max(...s.stats.handlerMs.slice(before))).toBeGreaterThanOrEqual(500);
+		expect(s.stats.exact.mixed).toBe(mixed);
+	});
 });
 
 describe("0.9.0: the counting path's settings", () => {

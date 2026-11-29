@@ -73,6 +73,8 @@ function exactModeOptions(window: WindowName, tokenizer: TokenizerName): Record<
 	}
 	return {
 		tokenizerCacheDir: dir,
+		// Every count waited for, so the exact mode measures the exact path on any machine (not a setting).
+		countWaitAll: true,
 		exactModels: {
 			[`faux/e2-${window}`]: {
 				entry,
