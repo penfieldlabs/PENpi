@@ -22,7 +22,9 @@ three tiers of memory, none of which summarize your work away:
   cache, and the session rides in a healthy band instead of pinned near 100%, which suits
   the many models that degrade past ~70–80% utilization. On cost it is neutral, not a
   saving: in the PENpi-bench release gate on 2026-10-26, measured on RC5 (the 0.5.0
-  code without the tool-call repair), the billed cost per filler step was about the same as stock Pi's ($0.0038 against $0.0037). A header after each cut carries your
+  code without the tool-call repair), the billed cost per filler step was about the same as stock Pi's ($0.0038 against $0.0037). These are unpublished benchmark data:
+  PENpi-bench and its runs are not public yet, so the figures can't be checked from outside. A
+  later scan of that run found no agent in it that read its own session file from disk. A header after each cut carries your
   earlier messages verbatim and says how to get the rest back
   (`context_search` / `context_recall`). See [docs/CONTEXT_ENGINE.md](docs/CONTEXT_ENGINE.md).
 - **Tier 2 — Penfield:** curated, persistent memory the agent uses **deliberately**

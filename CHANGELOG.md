@@ -4,7 +4,198 @@ All notable changes to **PENpi**. Format: [Keep a Changelog](https://keepachange
 PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 `packages/coding-agent/CHANGELOG.md`.)
 
+Figures marked *unpublished* come from PENpi-bench, PENpi's own benchmark. Its code and runs are
+not public yet, so these figures can't be checked from outside.
+
 ## [Unreleased]
+
+## [0.9.0] — 2026-11-29
+
+### Changed
+- **PENpi is on upstream Pi v1.6.0** (from v1.5.1). See Pi's own changelog
+  (`packages/coding-agent/CHANGELOG.md`).
+- The built-in model data now comes from the model catalog that upstream v1.6.0 pins
+  (`nix/model-catalog.json`), so a build gets the same models as the release it is built on.
+  For OpenRouter's GLM 5.3 Flash (`z-ai/glm-5.3-flash`) and DeepSeek V4.1 Flash 1017
+  (`deepseek/deepseek-v4.1-flash-1017`), the catalog now gives a maximum output the context
+  engine accepts as plausible (131,072 and 393,216 tokens; before, 943,717 and 943,718, which
+  it set aside for its 16,384 default). At the 200k planning ceiling, the engine therefore
+  keeps 40,000 tokens for output instead of 16,384, plans the input against 160,000 tokens
+  instead of 183,616, and cuts earlier. `deepseek/deepseek-v4.1-flash` is unchanged.
+- **`npm test` runs isolated:** an empty home, no keys and no request to a provider, so no test
+  can carry a key. `npm run test:live` runs the live tests with your environment, and only with
+  `PI_LIVE_E2E=1` set.
+
+### Added
+
+#### Exact token counts
+
+The context engine now counts many models' tokens exactly, with the model's own tokenizer, instead of estimating them. The budget, the cut and the notice before a cut follow the real count. Once a session's exact counts prove consistent with what the provider reports, the silent-truncation check judges each request's growth in tokens, with a tolerance of the template's tokens a message, plus 16, plus 10% of what the request added (ADR 0036). Models without a public tokenizer keep the estimate. `docs/tokenizers.md` lists which models are on which path.
+
+#### Memory
+
+Each Pi process runs its own tokenizer, in a worker thread, one model family at a time. What it adds to the process, at its peak while loading and counting:
+
+| family | added memory |
+|---|---|
+| Gemma 4 | about 500 MB |
+| Inkling, Inkling 2 Small | about 400 MB |
+| GLM 5 | about 380 MB |
+| Qwen 3.5, 3.6 and 3.8 | about 330 MB |
+| GLM 4.5 to 4.7 | about 330 MB |
+| MiniMax M1, MiniMax M2 | about 300 to 310 MB |
+| Mistral 3, Mistral Large 3, Mistral Small 3.1, Mistral Nemo | about 280 to 290 MB |
+| Nemotron 3 Super, Nemotron 3 Nano, Nemotron 3.5 Super VL | about 285 MB |
+| Qwen 3, Qwen 3 Coder, Qwen 3 VL, Qwen 2.5 | about 230 to 270 MB |
+| Ling 3.1, Ling 2.6 | about 245 to 260 MB |
+| MiMo V2.5, V2.5 Pro, V2.6 | about 240 to 260 MB |
+| DeepSeek V3, R1, V3.1, V3.2, V4 and V4.1 Flash | about 225 to 230 MB |
+| OpenAI's o200k models (GPT-4o and later) | about 185 MB |
+| Kimi | about 170 MB |
+| OpenAI's cl100k models (GPT-4, GPT-3.5) | about 125 MB |
+| Mixtral | about 115 MB |
+
+- **It is freed** when the session ends, and when you switch to a model on another family or on the estimate. Two families are never loaded at once.
+- **The worker's heap is capped** at 768 MB, so a tokenizer that misbehaves can't take Pi down. If it fails twice, that session goes back to the estimate, with a notice.
+- **Several Pi processes** each pay this once.
+- **To use none of it,** set `tokenizer` to `"estimate"` in the `penpi` block of your settings.
+
+#### Disk
+
+- **Where:** tokenizer files are kept in `<agent dir>/cache/penpi/tokenizers/`, named by their SHA-256.
+- **How much:** one family's file is 2 to 32 MB. Every family in the table together is about 415 MB.
+- **Nothing is ever removed for you.** To free the space, delete the folder. Files are downloaded again when a model needs them, or not at all under `local` or `estimate`.
+- **The OpenAI families** (o200k and cl100k) ship with PENpi and need no file.
+
+#### Downloads
+
+- **What:** the tokenizer file of the model you use, and nothing else. It is a plain file request: no part of your session, no prompt and no API key is sent.
+- **From where:** Hugging Face, `https://huggingface.co/<repo>/resolve/<revision>/<file>`. Hugging Face may redirect to its own download servers, and every hop must be HTTPS. Pi's HTTP settings, its proxy included, apply.
+- **At which revision:** each model family is pinned to one commit of its repository, and to the file's size and SHA-256. `docs/tokenizers.md` lists them all, with each file's license.
+  - A file that doesn't match is never used: it is deleted and downloaded once more in that session, then the model stays on the estimate.
+  - A file already in the folder is checked the same way each time it is loaded.
+- **When:** the first time a model needs it, with a notice naming the file, its size, the repository and the revision. A license other than MIT or Apache-2.0 is named and linked.
+- **To stay offline,** any of these:
+  - **`tokenizer: "local"`:** uses only files already in the folder, and never makes a request.
+  - **Pi's `--offline`:** under the default `auto`, the engine then acts as `local`.
+  - **`tokenizer: "estimate"`:** no tokenizer at all.
+
+  Offline with no file in place, the engine says so once, "counting <model> with the estimate (offline)", and carries on with the estimate.
+- **To place a file by hand,** for a machine with no network: download it from the pinned revision and copy it into the folder, named by its SHA-256. Copy it, don't link it; a link is refused. It is checked like a download, and used with no network.
+
+#### Count APIs: Claude and Gemini
+
+Claude and Gemini have no public tokenizer. On their own API keys, the engine asks the provider's free counting endpoint instead.
+
+- **Claude,** on an Anthropic API key:
+  - **What is sent:** the request's own body (system prompt, messages and tools), without its output limit, with the same beta headers.
+  - **Where:** Anthropic's `count_tokens` endpoint, with your key.
+- **Gemini,** on a Gemini API key:
+  - **What is sent:** the request's contents, system instruction and tools.
+  - **Where:** Google's `countTokens` endpoint, with your key.
+- **Who sees it:** the same provider that gets the request, and nothing it isn't already sent.
+- **How often:** one count call per counted request, which is nearly every request.
+- **Cost:** both endpoints are free. They have their own rate limits, which the engine respects: a "too many requests" answer pauses counting, for the time the answer asks or a minute.
+- **Your request is never held up:** the count runs alongside it, is given 2 seconds, and is never retried. If counting fails three times in a row, it is turned off for the session, with a notice saying why.
+- **Never to another address:** only over HTTPS, to Anthropic's or Google's own API, and a redirect is refused, so your key goes nowhere else.
+- **Gemini and images:** while a request holds an image, Gemini's count of it isn't used, and that request is judged as on the estimate; a session is counted exactly again once a cut drops the image.
+- **Not used** through OpenRouter, a login, a cloud platform (Bedrock, Vertex, Foundry) or offline (Pi's `--offline`). Those stay on the estimate, and so does Grok.
+- **To turn it off,** set `countApi` to `"off"`.
+
+#### Count uploads on Claude
+
+With message threads, which are on by default on Anthropic's API, a Claude request sends only the new messages. The count can't use a thread: it needs the whole conversation each time.
+- **The size:** about 4 MB per counted request in a session of 1 million tokens.
+- **Which requests:** the engine counts only the requests it can check. Once the request body is over 1 MB, that is only the requests near the largest size the provider has reported, and the one before each.
+- **On a slow or metered link,** set `countApi` to `"off"`: the engine then sends nothing extra.
+
+#### When the estimate is used, and how you're told
+
+A model on the estimate works as before. You get one notice per session and model only when there is something you can change or should know:
+- offline;
+- a download that failed;
+- a file that didn't match its hash;
+- a tokenizer that failed.
+
+A model with no public tokenizer, or the estimate you chose, is not announced. `/penpi doctor` shows the counting path and why.
+
+### Fixed
+- **A reasoning model whose template drops earlier turns' reasoning is no longer read as truncating.**
+  Many open models' chat templates render a turn's reasoning only after the last user message (Qwen 3,
+  Qwen3-VL Thinking, Qwen 3.5 and 3.6, GLM-5 to 5.2 and 4.7, MiniMax M2, Nemotron 3 and 3.5, Gemma 4,
+  Ling 2.6, DeepSeek V3.2),
+  or after the last final answer (Kimi K2-Thinking, K2.5 and K2.6, gpt-oss). Pi sends that reasoning
+  back, so at each new prompt, steer or final answer the server's count fell by what the template
+  stopped rendering, and the growth check read it as silent truncation: on the estimate, and on the
+  exact path wherever such a request went to the estimate's rules (before its counts proved
+  consistent, or when special-token text in what it added sent it there). This has been so since the growth check began. From
+  the model's pinned rule, the engine now leaves such a request's growth unjudged on the estimate's
+  rules; exact growth judges it on the change in what the template renders. On openai-completions, a
+  tool result with an image is a user message to these templates, and counts as such a boundary.
+- **A server that fills its context is detected sooner when the engine's estimate runs low.**
+  Such a server reports exactly its limit for every request at or above it. Reporting exactly the
+  largest usage seen so far again counts as evidence of silent truncation when the engine expected
+  that request at or above it. Now it also counts when the request was expected up to 5% below it,
+  since the engine's estimate of one request can run a few percent low (5% is a working allowance,
+  not a bound) (ADR 0035). The same request sent again still never counts: it reports the same
+  count honestly, and requests are now told apart by their shape and their own estimates, so the
+  allowance can't make a resend count. On the upstream v1.5.1
+  corpus (`dd30101cf`), E2's data.o200k.32k.silent-front passes at lag 3 (lag 4 before, against
+  the limit 3), and its known-failure entry is removed.
+- **A review archive is byte-identical for the same commit.** `scripts/make-review-archive.sh`
+  added its manifest with the time of the run, so two builds of one commit differed. Every entry
+  now carries the commit's time, and an archive can be checked by building it again.
+
+### Security
+- **Dependency updates:**
+  - `undici` 8.12.3 → **8.12.4**, as upstream Pi v1.6.0 has it, for six security fixes
+    (among them a cache-poisoning one in redirect handling, GHSA-mqg3-3v4r-cm32). PENpi's
+    extension pins the same version.
+  - `undici` 7.30.1 → **7.30.2**, in the copy that `miniflare` uses, for the same six fixes on
+    the 7.x line.
+  - `@hono/node-server` 2.1.8 → **2.1.11**, which the MCP SDK uses, for two fixes in its
+    WebSocket upgrade handling (GHSA-8wcc-wqxr-28qp, GHSA-qhm2-7mpr-ghjp).
+
+### Known issues
+- **A reasoning model with no pinned rule, whose server drops earlier turns' reasoning at a new user
+  message, can read that as silent truncation** on the estimate's rules, as in 0.8.0.
+  - **Who it affects:** Claude's older thinking models (Opus before 4.5, Sonnet before 4.6, Haiku
+    through 4.5), whose API is documented to strip earlier thinking when a user message follows tool
+    use; OpenAI's reasoning models on the Responses API are not verified. The engine's pinned families
+    are not affected (see Fixed).
+  - **What to do:** for Claude, use your own API key: the count API then judges most requests exactly.
+    After a false detection, `/penpi reset-limits` clears the window the engine learned from it.
+- **With exact counting, a small silent cut can delay the warning by one or two requests:** a cut inside
+  exact growth's drift share reads as clean, so it can clear earlier evidence; and when a cut request sets
+  the largest usage the server reports, a later, smaller cut request that reports exactly that maximum
+  reads as no evidence. E2's exact path detects four 32k runs at lag 4 or 5 instead of 3; with a
+  tokenizer near the provider's but not the same (Qwen 3's for Qwen 3.8), one 1M run detects at lag 5.
+  Known limits until 0.10.0 (KNOWN_LIMITATIONS, "Small silent truncations").
+- **With estimated counts, a server that drops the oldest messages of a long session is noticed
+  one request late.**
+  - **Who it affects:** models the context engine counts with an estimate. That is everything
+    without a tokenizer file or a count service, among them Claude and Gemini through OpenRouter,
+    Grok, and offline use with no file placed.
+  - **What happens:** when such a server cuts a request without saying so, the engine's warning
+    can come one request later than its bar. E2's `data.o200k.1m.silent-messages` warns after the
+    fourth cut request instead of the third, on the upstream v1.5.1 and v1.4.0 corpora.
+  - **Why:** the drop shows on one request only, as growth of a half to two thirds of what was added,
+    inside an estimate's honest error.
+  - **Exact counting meets the bar** on the same run: lag 3 on both corpora.
+  - **A known limit of the fallback path only, by decision, until 0.10.0** (ADR 0035), where the
+    estimate's work moves.
+  - **What to do:** see [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md): let the engine
+    count exactly, use a direct key for Claude or Gemini, or give a local server's real context
+    size as a `limitOverrides` entry.
+
+### Release gate
+- **PASS.** DeepSeek V4.1 Flash, 0.9.0 against 0.8.0 in the same run, measured on the release's
+  engine: 38 sessions (v2, v3-hard, v3-twostep-r2), 76 units, all valid, and no reruns were needed.
+  No substantive miss in either arm, and no compaction or summaries. Retrieval facts 173 of 173
+  against 175 of 175; user-stated facts 178 of 180 against 179 of 180, the misses a format and
+  wrapped answers; the session's rules followed in 30 of 30 sessions in both arms
+  (*unpublished*: the gate's runs are not public).
+- **It does not measure PENpi against upstream Pi v1.6.0:** the gate has no stock arm.
 
 ## [0.8.0] — 2026-11-23
 
@@ -44,13 +235,13 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 - **A tool result found by `context_search` names the call that made it.** A hit on a tool result
   showed only `tool result bash` and a snippet of its output, so the results of two similar
   commands could look the same. It now also shows the command or path, after `from: `, clipped at
-  100 characters. The change came from a PENpi-bench case: a query for one script's output also
+  100 characters. The change came from a PENpi-bench case (*unpublished*): a query for one script's output also
   found a sibling script's, and neither hit said which was which. That case is in-sample, so it
   shows the problem, not what the change gains.
 - **`context_search` can show the matches past its first 10.** It shows at most 10 hits a reply,
   and `limit` could only lower that. A new `offset` skips that many matches, and the reply's
   "more not shown" line now names the offset of the next page. The change came from a PENpi-bench
-  case: the first search for the first of six similar runs hit the 10-hit cap on 7 of 8 facts. That
+  case (*unpublished*): the first search for the first of six similar runs hit the 10-hit cap on 7 of 8 facts. That
   case is in-sample, so it shows the problem, not what the change gains.
 
 ### Added
@@ -81,7 +272,7 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   data.o200k.1m.silent-messages at lag 3 (both lag 4 before, against the limit 3). The
   known-failure entry for research.glm.32k.silent-messages is gone. data.o200k.1m.silent-messages
   fails again on the upstream v1.5.1 corpus (see Known issues). This path could not have fired in
-  any stored release-gate session, so the evidence for the fix is its unit test and E2, not the
+  any stored release-gate session (*unpublished*), so the evidence for the fix is its unit test and E2, not the
   gate.
 - **Honest tool output that repeats is no longer reported as silent truncation.** Test dot
   reporters, rules, progress bars, the bars of `git diff --stat`, base64 of mostly empty files,
@@ -132,7 +323,9 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   is unchanged, so budgets and calibration are too. Measured, not proved: the floor is never higher
   than before on the 24,321 cases of the sweep, 20 documents in 13 languages and E2's 385 samples, and equal
   on all ASCII-only text; it is lower on 219 of the default sweep's 20,751 cases, by up to 86%
-  there (zalgo combining stacks), and on 19 of E2's samples, by 0.6% at most there. Prose in each
+  there (zalgo combining stacks), and on 19 of E2's samples, by 0.6% at most there. These sweep
+  counts were measured before the sweep gained the 15 no-break-space cases below (24,336 and 20,766
+  cases since). Prose in each
   script now reads 0.85 or more of the floor with o200k and GLM. The cost: for text in these scripts
   the growth check is less sensitive, since a truncation must now cut a larger share of it to show;
   one that leaves growth near zero still does. On a provider that silently keeps 30,000 tokens of a
@@ -148,7 +341,7 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   what tokenizers count, so a session ratio above 1 inflated it: repository listings and search
   output lift the ratio to 1.2 to 1.35, where the sweep's lowest honest case was 0.008 above the
   evidence line, and source maps lift it to about 3, where 1,580 of the sweep's 20,751 cases read
-  as evidence. On an honest provider, source maps then marker and bracket lines detected silent
+  as evidence (measured before the sweep gained its 15 no-break-space cases; it has 20,766 since). On an honest provider, source maps then marker and bracket lines detected silent
   truncation and lowered the window to about 110,000 tokens. The floor's judged growth now takes
   the ratio at most 1, and the sweep reads the same at every ratio. The trade: where the estimate
   undercounts ordinary text, the check is that much less sensitive. On a provider that counts 1.3
@@ -182,7 +375,8 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   character. None of the common tool output measured looks like that: through Pi's tools, binary
   files read 0.70 or more of the floor with Claude's counts, and progress bars redrawn with CR 1.03
   or more. Counted with Anthropic's counter on every Claude model (four tokenizer groups), about
-  1,360 of the full sweep's 24,321 cases and the 20 prose fixtures were below 0.25 of the floor. The
+  1,360 of the full sweep's 24,321 cases and the 20 prose fixtures were below 0.25 of the floor
+  (measured before the sweep gained its 15 no-break-space cases; it has 24,336 since). The
   floor now prices these characters at zero, takes NUL as whitespace in runs, and prices runs of
   U+2028, U+2029, Unicode spaces and NUL with no line break as it prices runs of line breaks, where
   that is less. None of the sweep's cases is below 0.25 now with Claude's counts, o200k, or GLM. The
@@ -238,7 +432,7 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   sessions (v2, v3-hard, v3-twostep-r2), 76 units, all valid. No substantive miss in either arm, and
   no compaction or summaries. Facts 364 of 364 against 360 of 364 (three of 0.7.0's were void, one a
   wrapped answer); tasks 76 of 76 in both arms, all following the session's rules. The figures
-  are in PR #45.
+  are in PR #45 (*unpublished*: the gate's runs are not public).
 - **It did not measure PENpi against upstream Pi v1.5.1:** the gate had no stock arm.
 - **The marginal-pair change was not exercised:** 0 marginal samples in the gate's runs. Its
   evidence is its unit tests and E2.
@@ -307,7 +501,8 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 ### Release gate
 - **GLM gate: REPEAT RUN (reference drift), not rerun. DeepSeek report run: PASS.** 0.7.0 ships
   on the evidence, without a gate pass. On the same GLM night it matched 0.6.1: facts 293 against
-  290 of 300, and t1 rules 27 against 27 of 30. The figures are in PR #44.
+  290 of 300, and t1 rules 27 against 27 of 30. The figures are in PR #44 (*unpublished*: the
+  gate's runs are not public).
 
 ## [0.6.1] — 2026-11-06
 
@@ -583,8 +778,8 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   follow what Pi serializes for each API and are calibrated per model. Window and output limits
   are learned from errors, length stops and silent truncation, and `/penpi doctor` shows them.
   Overflow and output-limit stops recover without compaction. See
-  [docs/CONTEXT_ENGINE.md](docs/CONTEXT_ENGINE.md). In the PENpi-bench release gate on 2026-10-26,
-  measured on RC5, which differs from this release only by the tool-call repair below: on cost,
+  [docs/CONTEXT_ENGINE.md](docs/CONTEXT_ENGINE.md). In the PENpi-bench release gate on 2026-10-26
+  (*unpublished*), measured on RC5, which differs from this release only by the tool-call repair below: on cost,
   the billed cost per filler step was about the same as stock Pi's ($0.0038 against $0.0037), so
   the engine is cost-neutral per step, not a saving. The lower cost per unit ($0.094 against
   $0.138, 0.68 of stock's) comes from stock running 34.0 filler steps to reach its three
@@ -594,10 +789,11 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
   compaction and no summarization request. In that run, five stock sessions' compaction summaries
   replaced those sessions' exact values with wrong ones (none did in the earlier run on
   2026-10-18), so we don't quote a single day's gap against stock. The repair leaves every one of
-  the 14,548 bench requests byte-identical.
+  the 14,548 bench requests byte-identical. A later scan of both runs found no agent in either that
+  read its own session file from disk.
 - **`context_search` finds a tool result by its call's arguments**, such as the path a read
   took or the command a bash call ran, and a hit names the result. In the PENpi-bench release
-  gate on 2026-10-26, measured on RC5 (the 0.5.0 code without the tool-call repair), the release
+  gate on 2026-10-26 (*unpublished*), measured on RC5 (the 0.5.0 code without the tool-call repair), the release
   candidate recalled 115 of 116 file and tool-output facts. An earlier run on a different day, before this change, recalled 104 of 120.
   The result is consistent with the change, not proof of it.
 - **Planning is capped at 200,000 tokens (`windowCeiling`).** A model with a larger window, such
@@ -612,8 +808,8 @@ PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 - **The length continuation is a hidden message** (0.4 sent it as a user message). After a
   stop that spent the whole output limit on reasoning, the model is asked for the answer
   directly (`reasoningOnlyContinuation`), and the turn goes on instead of ending. In the
-  PENpi-bench release gate on 2026-10-26, measured on RC5 (the 0.5.0 code without the tool-call
-  repair), the release candidate had 11 such stops: the next response was a tool call 6 times and an answer 4 times.
+  PENpi-bench release gate on 2026-10-26 (*unpublished*), measured on RC5 (the 0.5.0 code without
+  the tool-call repair), the release candidate had 11 such stops: the next response was a tool call 6 times and an answer 4 times.
   After the other one, the provider rate-limited the next three requests, and the turn went on once
   Pi's retry got through. Stock Pi's 11 length stops each ended the step.
 - **A new status line** shows the window the engine plans against, the last request against the

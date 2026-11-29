@@ -4,7 +4,7 @@
  * real tokens. Produces the metrics and pass criteria of metrics.ts, written as JSON.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
@@ -14,13 +14,76 @@ import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { resetEntryIds } from "../context-engine/deterministic-ids.ts";
 import { createHarness, createTestUiContext } from "../harness.ts";
 import { loadCorpus } from "./corpus.ts";
+import { COUNT_API, countCallsMade, countEngineOptions, countSimOptions } from "./count-profile.ts";
 import type { EngineUnderTest } from "./engine-under-test.ts";
+import { ENGINE_TOKENIZER_DIR } from "./fetch-cousins.ts";
+import { type CountingPath, judgedPath } from "./known-failures.ts";
 import { evaluate, type RunMetrics } from "./metrics.ts";
 import { type MixName, planSession, type ToolTurn, toolResult } from "./mixes.ts";
-import { type ErrorStyle, installProviderSim, type TruncationStyle } from "./provider-sim.ts";
+import { type ErrorStyle, installProviderSim, type SimCall, type TruncationStyle } from "./provider-sim.ts";
+import { verifiedHfFile } from "./tokenizer-cache.ts";
 import { CountingTokenizer, loadTokenizer, type TokenizerName } from "./tokenizers.ts";
 
 export type WindowName = "32k" | "128k" | "1m";
+
+/**
+ * 0.9.0, E2's exact mode (E2_EXACT=1, with PENPI_TOKENIZER=local): the engine counts the faux model with the
+ * simulator's own tokenizer, o200k bundled or GLM-5.3-Flash's verified file, placed in a cache folder of E2's own by its
+ * SHA-256 as a user would place it. The simulator's templates render every turn's reasoning, so the rule is "keep".
+ * Off by default: E2 then measures the fallback path.
+ *
+ * E2_ENGINE_ENTRY=<entry> gives the engine another entry than the simulator's own: glm5 against an o200k provider
+ * (the mismatch mode), or a cousin file (the near-mismatch mode: qwen3 against Qwen 3.8, ds-v32 against DeepSeek
+ * V4.1-Flash, fetched by fetch-cousins.ts).
+ */
+export const EXACT_MODE = process.env.E2_EXACT === "1";
+const GLM5_SHA256 = "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d";
+/** The engine entry for each simulator tokenizer: the same file. */
+const OWN_ENTRY: Record<TokenizerName, string> = {
+	o200k: "o200k",
+	glm: "glm5",
+	qwen38: "qwen38",
+	"ds-v41": "ds-v41flash",
+};
+/** The rule the simulator's template follows (E2_REASONING_TEMPLATE: drop, after-final; keep by default). */
+const templateRule = () => {
+	const t = process.env.E2_REASONING_TEMPLATE;
+	return t === "drop" || t === "after-final" ? t : "keep";
+};
+function exactModeOptions(window: WindowName, tokenizer: TokenizerName): Record<string, unknown> {
+	// Off the exact path the engine still reads the model's reasoning rule (its fallback rules need it); under the
+	// estimate (PENPI_TOKENIZER=estimate, E2's default) the entry is not used.
+	if (!EXACT_MODE)
+		return process.env.E2_REASONING_TEMPLATE
+			? {
+					exactModels: {
+						[`faux/e2-${window}`]: {
+							entry: OWN_ENTRY[tokenizer],
+							reasoning: templateRule(),
+						},
+					},
+				}
+			: {};
+	const entry = process.env.E2_ENGINE_ENTRY ?? OWN_ENTRY[tokenizer];
+	const dir = ENGINE_TOKENIZER_DIR;
+	mkdirSync(dir, { recursive: true });
+	if (entry === "glm5") {
+		const target = join(dir, GLM5_SHA256);
+		if (!existsSync(target)) writeFileSync(target, verifiedHfFile("tokenizer.json"));
+	}
+	return {
+		tokenizerCacheDir: dir,
+		// Every count waited for, so the exact mode measures the exact path on any machine (not a setting).
+		countWaitAll: true,
+		exactModels: {
+			[`faux/e2-${window}`]: {
+				entry,
+				// The simulator's templates render every turn's reasoning, unless E2_REASONING_TEMPLATE says otherwise.
+				reasoning: templateRule(),
+			},
+		},
+	};
+}
 export const WINDOWS: Record<WindowName, { contextWindow: number; maxTokens: number }> = {
 	"32k": { contextWindow: 32_768, maxTokens: 8_192 },
 	"128k": { contextWindow: 131_072, maxTokens: 16_384 },
@@ -103,6 +166,8 @@ export interface RunConfig {
 	systemSectionTokens?: number;
 	/** E2_REASONING_COUNT=misconfigured: replayedReasoning "ignored" against a provider that counts it. */
 	replayMisconfigured?: boolean;
+	/** 0.9.0, E2_EXPECT_GATE=never: the engine's counts can't match the provider's, so the exactness gate must never set (C9). */
+	expectGate?: "never";
 	limitRule: string;
 	engineOptions: Record<string, unknown>;
 }
@@ -131,14 +196,44 @@ function systemSectionExtension(tokens: number, counter: CountingTokenizer) {
 	};
 }
 
-function toolsExtension(turns: Map<string, ToolTurn>) {
+/**
+ * 0.9.0, E2_PLANTED=1: one tool result in four carries a line of special-token strings, the tokenizer files' own added
+ * tokens and a rendered-prompt log, as a tool output reading a template or a server log does. The provider counts them
+ * as its file does; the engine counts them both ways (the band).
+ */
+const PLANTED = [
+	"log: <|im_start|>user hello<|im_end|> <|im_start|>assistant <think>ok</think> <|endoftext|>",
+	"log: <|user|>hello<|assistant|><think>ok</think><|observation|><tool_response>x</tool_response>",
+	"[INST] quoted [/INST] <｜begin▁of▁sentence｜> <|eot_id|>",
+];
+/**
+ * The near-mismatch mode's providers add a line of their own: added tokens the provider's file has and the engine's
+ * cousin lacks (Qwen 3.8's audio and speech tokens, which Qwen 3 hasn't; DeepSeek V4.1-Flash's file and search
+ * markers, which V3.2 hasn't), so the provider counts each as one token and the engine as text.
+ */
+const PLANTED_COUSIN: Partial<Record<TokenizerName, string>> = {
+	qwen38: "log: <|audio_start|><|audio_pad|><|audio_end|> <tts_text_bos>hello<tts_text_eod><tts_pad>",
+	"ds-v41":
+		"log: <｜begin▁of▁file｜>src/a.ts<｜end▁of▁file｜> <｜search｜>query<｜end_of_query｜> <｜answer｜>ok<｜/ref｜>",
+};
+function planted(text: string, seed: number, tokenizer: TokenizerName): string {
+	if (process.env.E2_PLANTED !== "1" || seed % 4 !== 0) return text;
+	const cousin = PLANTED_COUSIN[tokenizer];
+	if (cousin) return `${text}\n${[...PLANTED, cousin][(seed / 4) % (PLANTED.length + 1)]}`;
+	return `${text}\n${PLANTED[seed % PLANTED.length]}`;
+}
+
+function toolsExtension(turns: Map<string, ToolTurn>, tokenizer: TokenizerName) {
 	return (pi: ExtensionAPI) => {
 		const run = async (id: string) => {
 			const turn = turns.get(id);
 			if (!turn) throw new Error(`E2: no planned result for tool call ${id}`);
 			const result = toolResult(turn);
 			return {
-				content: [{ type: "text" as const, text: result.text }, ...(result.images ?? [])],
+				content: [
+					{ type: "text" as const, text: planted(result.text, turn.seed, tokenizer) },
+					...(result.images ?? []),
+				],
 				details: { content: turn.content, size: turn.size },
 			};
 		};
@@ -226,6 +321,19 @@ function reproducibleHarness(runId: string, options: Parameters<typeof createHar
 	}
 }
 
+/**
+ * 0.9.0: the counting path a run ran on: exact under a count API profile (the provider's count), else the path the
+ * engine's counting line names (its tokenizer), and the fallback path when there is none (an engine before 0.9.0).
+ */
+export function countingPath(reports: string[]): CountingPath {
+	if (COUNT_API) return "exact";
+	for (const r of reports) {
+		const line = JSON.parse(r) as { k?: string; path?: string };
+		if (line.k === "counting") return line.path === "exact" ? "exact" : "fallback";
+	}
+	return "fallback";
+}
+
 export async function runOne(engine: EngineUnderTest, config: RunConfig): Promise<RunResult> {
 	const started = performance.now();
 	const dir = outDir(engine);
@@ -240,9 +348,15 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 	for (const task of plan.tasks) for (const turn of task.turns) if (turn.kind === "tool") turnsById.set(turn.id, turn);
 
 	const stats = engine.newStats();
+	const reports: string[] = [];
 	const model = WINDOWS[config.window];
 	const reasoningMode = config.mode === "reasoning";
 	const thinking = THINKING[config.thinking ?? "minimal"];
+	// The count profiles' fake endpoint reads the simulator's calls, once it is installed (after the engine).
+	let simRef: { calls: SimCall[] } | undefined;
+	const simCalls = () => simRef?.calls ?? [];
+	// 0.9.0: the calls at which the exactness gate set (logged at the judged call's end, the last call recorded).
+	const gateSetAt: number[] = [];
 	const harness = await reproducibleHarness(config.id, {
 		models: [
 			{
@@ -255,14 +369,25 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 		],
 		settings: { compaction: { enabled: false }, images: { autoResize: false } },
 		extensionFactories: [
-			toolsExtension(turnsById),
+			toolsExtension(turnsById, config.tokenizer),
 			...(config.systemSectionTokens ? [systemSectionExtension(config.systemSectionTokens, counter)] : []),
 			engine.createContextEngine({
 				...config.engineOptions,
+				...exactModeOptions(config.window, config.tokenizer),
+				// 0.9.0: the count API profiles (E2_COUNT_API), against the simulator's own counts.
+				...countEngineOptions(`e2-${config.window}`, () => simCalls()),
+				// 0.9.0: the counting path's telemetry line, into the run's log.
+				report: (json: string) => {
+					reports.push(json);
+					appendFileSync(logFile, `telemetry ${json}\n`);
+				},
 				// reasoning mode: the faux model stands for an OpenAI-compatible endpoint (GLM via OpenRouter).
 				...(reasoningMode ? { serializeAs: { [`faux/e2-${config.window}`]: "openai-completions" } } : {}),
 				stats,
-				log: (line: string) => appendFileSync(logFile, `${line}\n`),
+				log: (line: string) => {
+					if (line.includes("exactness gate set")) gateSetAt.push(simCalls().length - 1);
+					appendFileSync(logFile, `${line}\n`);
+				},
 			}),
 		],
 	});
@@ -270,9 +395,13 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 	try {
 		await harness.session.bindExtensions({ uiContext: createTestUiContext({ notify: (m) => notices.push(m) }) });
 		const sim = installProviderSim(harness, {
+			...countSimOptions(),
 			tokenizer: config.tokenizer,
 			counter,
 			limit: config.limit,
+			// 0.9.0: a template the engine's tokenizer doesn't know, and usage reported split (both off by default).
+			templateTokens: Number(process.env.E2_TEMPLATE_TOKENS ?? 0),
+			cacheSplit: process.env.E2_CACHE_SPLIT === "1",
 			mode: isSilent(config.mode) ? "silent-truncate" : "reject",
 			errorStyle: config.errorStyle,
 			truncation: config.truncation,
@@ -301,6 +430,7 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 				};
 			},
 		});
+		simRef = sim;
 
 		// Scripted model: answers follow the plan of the current task; rejected requests never reach it.
 		const cursor = { task: 0, turn: 0, answered: 0, calls: 0, lengthStops: 0, stopsThisTask: 0 };
@@ -348,6 +478,13 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 		};
 		harness.setResponses(Array.from({ length: config.turns * 2 + 50 }, () => dispatcher));
 
+		// The exact mode starts once the engine's tokenizer is loaded, as a session of any length is counted from its first
+		// request: the scripted session never yields long enough for a load to land meanwhile.
+		if (EXACT_MODE) {
+			const end = Date.now() + 120_000;
+			while (!reports.some((r) => r.includes('"k":"counting"')) && Date.now() < end)
+				await new Promise((resolve) => setTimeout(resolve, 20));
+		}
 		let abandoned = 0;
 		const promptErrors: string[] = [];
 		for (let t = 0; t < plan.tasks.length; t++) {
@@ -362,6 +499,9 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 			abandoned += Math.max(0, plan.tasks[t].turns.length - cursor.turn);
 		}
 
+		// A count profile whose engine never called the count endpoint measured the fallback path, not the count API.
+		if (COUNT_API && countCallsMade() === 0)
+			throw new Error(`E2: ${config.id} made no count call under E2_COUNT_API`);
 		const metrics = evaluate({
 			config,
 			engine,
@@ -376,8 +516,21 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 			tokenizerStats: { calls: counter.calls, chars: counter.chars, ms: Math.round(counter.ms) },
 			corpusFingerprint: corpus.fingerprint,
 			corpusRev: corpus.rev,
+			path: countingPath(reports),
+			gateSetAt,
 			runtimeMs: Math.round(performance.now() - started),
 		});
+		// 0.9.0: a count API run whose truncated requests, up to the first detection, the estimate's growth rule judged in
+		// part (the requests over 1 MB) detected on the fallback path, and is recorded so (judgedPath).
+		if (metrics.silent) {
+			const first = metrics.silent.engineDetectedAt[0] ?? Number.POSITIVE_INFINITY;
+			metrics.path = judgedPath(
+				metrics.path,
+				Boolean(COUNT_API),
+				metrics.silent.at.filter((i) => i < first).map((i) => sim.calls[i].observed?.sentCount),
+				new Set((stats.growthChecks ?? []).map((g) => g.seq)),
+			);
+		}
 		const file = join(dir, `${config.id}.json`);
 		writeFileSync(file, JSON.stringify(metrics, null, 1));
 		const failures = metrics.criteria

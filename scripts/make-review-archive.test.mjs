@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -126,4 +127,24 @@ test("an ANNOTATED TAG records the commit sha, not the tag-object sha", () => {
 	assert.equal(manifest.commit, taggedCommit, "manifest must record the commit the tag points at");
 	assert.notEqual(manifest.commit, tagObject, "manifest must not record the tag object's sha");
 	assert.equal(manifest.ref, "v9.9.9", "the original ref is still recorded informationally");
+});
+
+test("the same ref gives a byte-identical archive on every run", () => {
+	// Issue #16: the manifest was added with zip after git archive, stamped with the
+	// time of the run, so two builds of one commit differed and a recipient could not
+	// check an archive by rebuilding it.
+	const { dir } = makeRepo();
+	// Outside the repository: an archive left in it would make the next build refuse a dirty tree.
+	const out = mkdtempSync(join(tmpdir(), "mra-out-"));
+	const sha = (name) => createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
+	const first = run(dir, ["HEAD", join(out, "one.zip")]);
+	assert.equal(first.status, 0, `helper failed:\n${first.stdout}\n${first.stderr}`);
+	// zip stores times to 2 seconds: wait past that, so a timestamp from the run would differ.
+	const until = Date.now() + 2_100;
+	while (Date.now() < until) {}
+	utimesSync(join(dir, "package.json"), new Date(), new Date());
+	const second = run(dir, ["HEAD", join(out, "two.zip")]);
+	assert.equal(second.status, 0, `helper failed:\n${second.stdout}\n${second.stderr}`);
+	assert.equal(sha("one.zip"), sha("two.zip"), "two builds of one commit must be byte-identical");
+	assert.ok(listing(join(out, "two.zip")).includes("ARCHIVE_MANIFEST.json"));
 });

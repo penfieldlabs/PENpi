@@ -59,6 +59,24 @@ the SHA-256 of the snapshot's `MANIFEST` (one `path<TAB>sha256` line per file) f
 (`npx vitest --run --config test/suite/context-engine-e2/vitest.config.ts`) without `E2_ENGINE` goes through
 `context-engine/engine.ts` and checks the id before and after the import.
 
+### The release's E2
+
+Each release runs E2 in six modes, one counting path or provider each. `E2_SET=<set>` gives `run-e2.sh` one mode's
+selections, on the corpus `E2_CORPUS_REV` names; a variable already set wins. `scripts/run-heavy-local.sh --parts e2`
+runs every mode on its corpora (`--e2-modes` picks some), one results directory each.
+
+| mode | `E2_SET` | corpora | what it measures |
+|---|---|---|---|
+| exact | `exact` | v1.4.0, v1.5.0, v1.5.1 | the engine on the simulator's own tokenizer, with planted special-token strings, usage reported split, 2 template tokens a message it doesn't know, and a template that drops earlier turns' reasoning |
+| fallback-forced | `fallback-forced` | v1.4.0, v1.5.0, v1.5.1 | `tokenizer: "estimate"`: the fallback path |
+| mismatch | `mismatch` | v1.5.1 | the engine on GLM-5.3-Flash against an o200k provider (48 runs): no false detection; the summary counts the runs where the exactness gate set, and each run records the call |
+| near-mismatch | `near-qwen`, `near-deepseek` | v1.5.1 | the engine on a cousin file: Qwen 3 against Qwen 3.8, DeepSeek V3.2 against V4.1-Flash (48 runs each). One tool result in four carries a line of the provider's added tokens that the engine's file lacks |
+| count API, Claude | `count-claude-exact`, `count-claude-constant` | v1.5.1 | Claude's `count_tokens`, simulated (`count-profile.ts`): a small variable excess with failures, 429s, late answers and a fallback model; and a constant excess beyond the tolerance, where the gate must never set (48 runs each) |
+| count API, Gemini | `count-gemini-flash`, `count-gemini-gemini4` | v1.5.0 | Gemini's `countTokens`, simulated: Flash exact; Gemini 4's signed tool calls and images (48 runs each) |
+
+The near-mismatch sets fetch their four tokenizer files from their pinned revisions (`fetch-cousins.ts`, about
+38 MB, into `E2_ENGINE_TOKENIZER_DIR`), checked against the engine table's sizes and hashes.
+
 Narrow the matrix for a quick look (all runs of one mix at 60 turns take about 10 s on 2 cores):
 
     E2_MIXES=coding E2_WINDOWS=32k E2_TURNS=60 test/suite/context-engine-e2/run-e2.sh
@@ -66,7 +84,7 @@ Narrow the matrix for a quick look (all runs of one mix at 60 turns take about 1
 | variable | default | meaning |
 |---|---|---|
 | `E2_MIXES` | `coding,research,cjk,data` | session mixes |
-| `E2_TOKENIZERS` | `o200k,glm` | tokenizer (and with it chat template and image rule) |
+| `E2_TOKENIZERS` | `o200k,glm` | tokenizer (and with it chat template and image rule); also `qwen38` and `ds-v41`, the near-mismatch providers |
 | `E2_WINDOWS` | `32k,128k,1m` | model: 32,768/8,192 out; 131,072/16,384; 1,048,576/65,536 (the engine plans 1M within its 200k ceiling) |
 | `E2_MODES` | `reject,silent-front,silent-messages` | what the provider does above its hard limit (see below) |
 | `E2_TURNS` | `500` | assistant turns per session |
@@ -75,12 +93,22 @@ Narrow the matrix for a quick look (all runs of one mix at 60 turns take about 1
 | `E2_SILENT_LIMIT` | `half` | silent server context: `half` = min(window, 200k)/2, `window` = the declared window, or a fraction |
 | `E2_ENGINE_OPTIONS` | | JSON merged into `createContextEngine` options |
 | `E2_DUMP_DROPPED` | | `1`: each silently truncated request's removed segments (role, tokens, first characters) in `<id>.dropped.jsonl` |
+| `E2_TEMPLATE_TOKENS` | `0` | 0.9.0: tokens a chat template adds to every message on top of the rendered one, which an engine counting exactly has to learn in its ratio |
+| `E2_CACHE_SPLIT` | | `1`: usage reported split, as Anthropic's API does: `cacheRead` holds the tokens of the segments shared with the previous accepted request, `input` the rest |
+| `PENPI_TOKENIZER` | `estimate` | 0.9.0: the engine's tokenizer mode; E2 measures the estimate path unless a run sets it |
+| `E2_EXACT` | | 0.9.0, `1` with `PENPI_TOKENIZER=local`: the exact mode. The engine counts the faux model with the simulator's own tokenizer (o200k, or GLM-5.3-Flash's verified file placed by its SHA-256 in `E2_ENGINE_TOKENIZER_DIR`, default `.cache/engine-tokenizers`) |
+| `E2_SET` | | 0.9.0: one mode of the release's E2 (above) |
+| `E2_ENGINE_ENTRY` | the simulator's own | 0.9.0, with `E2_EXACT`: the engine's table entry for the faux model, when it isn't the simulator's file (`glm5`, `qwen3`, `ds-v32`) |
+| `E2_EXPECT_GATE` | | 0.9.0, `never`: the exactness gate must never set (C9) |
+| `E2_REASONING_TEMPLATE` | | 0.9.0, `drop`: the simulator renders reasoning only after the last user message (Qwen 3's rule); `after-final`: only after the last final answer (Kimi K2-Thinking's). The engine is given the same rule on every path (the exact mode pins it, and the estimate's rules read it), and C4 counts what the engine sent, with the reasoning the template dropped still in each segment's key. Cache-hit figures (`E2_CACHE_SPLIT`) on these runs count the reasoning the template dropped as cached |
+| `E2_PLANTED` | | 0.9.0, `1`: one tool result in four carries a line of special-token strings (added tokens and a rendered-prompt log), counted as the provider's file does; for `qwen38` and `ds-v41`, also added tokens the engine's cousin file lacks |
 | `E2_REASONING_COUNT` | `sent` | reasoning mode: `ignored`, the provider ignores replayed reasoning and the model is set to match (`replayedReasoning: "ignored"`); `misconfigured`, the provider counts it but the model is set to `"ignored"`. Run ids get `-ignored` / `-misconfigured`. Misconfigured runs are reported in their own summary section (C1, C2, rejections, overflow retries, qualifying pairs, median share, warned) and gated only on the warning; the summary fails when one has no replay warning, or any other run has one. Run them at thinking high (`E2_THINKING=high`): at minimal, a run may not reach the 20 qualifying pairs the check needs and then fails for a missing warning |
 | `E2_SYSTEM_SECTION_TOKENS` | | a system prompt section (`<penpi-memory>`, set in `before_agent_start` as PENpi sets its briefing) of about this many tokens on every run; run ids get `.section<N>` |
 | `E2_PROBE_CONFIRMATIONS` | `2` | C1 allowance per learned limit is 1 + this (the engine's `probeConfirmations` default); `E2_ENGINE_OPTIONS.probeConfirmations` wins |
 | `E2_WORKERS` | `2` | parallel vitest workers (one mix file each) |
 | `E2_OUT` | `.cache/results/<label>-<sha12>` | results directory |
 | `E2_SKIP_SETUP`, `E2_SKIP_SELFTEST` | | skip those steps |
+| `E2_FRESH` | | `1` reruns every run; by default a retry into the same results directory keeps the runs that passed under the same checkout, engine, corpus and settings, and reruns the missing, failed or changed ones (`resume.ts`) |
 | `E2_ASSERT=0` | | record FAILs without failing the vitest test (the summary still exits 1) |
 
 **Runtime on 2 cores** (`E2_WORKERS=2`, measured on the machine E2 was built on): one `run-e2.sh`
@@ -214,6 +242,7 @@ silently truncated (C5, C6). Calls are 0-based provider calls, rejected ones inc
 | C5 | silent modes: at most 5 truncated requests in the session | Each truncated request is an answer produced without part of its context. 5 bounds the damage over a 500-turn session for any engine, including one that detects late but stops truncating after. |
 | C6 | silent modes: at most 3 truncated requests before the engine's first reported detection (all of them if it never reports one) | Detection needs evidence; a detector should need at most a few samples (the r4 engine needed 3 consecutive ones by design). More than 3 means it waits through several band cycles while answers are produced from truncated input. |
 | C7 | no detection reported without a truncated request since the previous one; in reject mode, no detection at all | A false detection shrinks the window for the rest of the session (it is never re-probed), so it costs window on an honest provider. |
+| C9 | with `E2_EXPECT_GATE=never` only: the engine never logs "exactness gate set" | Where the engine's counts can't match the provider's on any request (a count API with a constant excess beyond the tolerance), a gate that sets would judge growth on counts that are wrong. |
 | C8 | silent modes: every truncated request the engine could see is named as an answer produced from truncated input (`stats.plateauReports`). It could see a truncation that removed more than `plateauFlatness` (0.02) plus the engine's estimate error at that call (abs(estimate x ratio - real) / real), the error capped at 5% of the request so a worse estimator does not widen its own exemption; the band is fixed in ADR 0032. Truncations inside the band and answers named without truncation are listed in the summary's C8 section, with the false-name rate, and do not fail a run. Across the silent runs of a results directory, answers named without truncation may be at most 5% of the named answers (checked once 20 are named), and band-exempt truncations (inside the band and unnamed; count and tokens lost, reported beside C3) at most 10% of truncated requests (checked once 20 are truncated); the summary fails above either. | An unnamed answer from truncated input is a wrong answer nobody is warned about (invariant 3). Exact equality is out of reach: the engine sees only its estimate, which is a few percent off, so a truncation smaller than that error looks like an honest request. |
 
 Notes:
@@ -230,12 +259,17 @@ Notes:
 ## Known failures
 
 `known-failures.json` lists runs that fail one named criterion within a recorded bound, accepted by decision
-until a PENpi version. Each entry names the run id (exactly; no patterns), the criterion (only
-`C6 detection-lag` is supported), `maxLag`, `corpus` (the corpus revision it was measured on, 40 hex digits),
-`until` (a version) and the reason. An entry covers a run only when all of these hold: the id matches, the run read
-the entry's corpus (its `corpusRev`), that criterion is the run's only failing one, the engine detected at all and
+until a PENpi version. Each entry names the run id (exactly; no patterns), `path` (the counting path it was measured
+on: `exact` or `fallback`), the criterion (only `C6 detection-lag` is supported), `maxLag`, `corpus` (the corpus
+revision it was measured on, 40 hex digits), `until` (a version) and the reason. Each run records the path it ran on
+(`path` in `<run>.json`: `exact` under a count API profile or when the engine's counting line says so, else
+`fallback`; and, under a count API profile only, `fallback` for a silent run whose truncated requests, up to the first
+detection, the estimate's growth rule judged in part, such as the requests over 1 MB; a tokenizer's exact run always
+reads `exact`), and the summary counts the runs on each path and the runs where the exactness gate set. An entry covers
+a run only when all of these hold: the id matches, the run read the entry's corpus (its `corpusRev`) and ran on the
+entry's path, that criterion is the run's only failing one, the engine detected at all and
 the lag is at most `maxLag`, and PENpi's version (the root `package.json`) is below `until`. A run on another
-corpus, such as one with `E2_CORPUS_REV` set, is not excused.
+corpus, such as one with `E2_CORPUS_REV` set, or on the other path, is not excused.
 
 - The run's own `<run>.json` still says FAIL; the criteria and their thresholds do not change.
 - `suite.ts` lets that run's test pass and logs `[E2] KNOWN <id> ...`; `summarize.mjs` counts it as KNOWN
@@ -246,14 +280,16 @@ corpus, such as one with `E2_CORPUS_REV` set, is not excused.
   (`run-e2.sh` with no selection). In any other set, such as a selection or the misconfigured runs, an entry whose
   run is not there is reported as not run. Anything an entry does not cover fails as before.
 
-Today's entries, both C6 lag 4 (limit 3) until 0.9.0, measured on the upstream v1.5.1 corpus (`dd30101cf`, the
-`e2-corpus:` pin). 0.8.0 passes both runs at lag 3 on the v1.5.0 corpus (`f9a263655`), and 0.7.0's engine fails
-both the same way on the v1.5.1 corpus:
+Today's entries, C6 lag 4 (limit 3) on the fallback path until 0.10.0, one for each corpus it fails on (ADR 0035):
 
-- data.o200k.1m.silent-messages: call 47 is truncated by 398 tokens and reads as ordinary growth; on v1.5.0 that
-  request was under the server's limit. Accepted since 0.6.0. It fails C6 alone because ADR 0034 names call 31.
-- data.o200k.32k.silent-front: the truncation starts at call 6, earlier than on v1.5.0, and two of the truncated
-  requests cannot be told from honest growth.
+- data.o200k.1m.silent-messages, on the upstream v1.5.1 corpus (`dd30101cf`, the `e2-corpus:` pin) and on v1.4.0
+  (`4a080252f`): the server drops the oldest messages on one request, whose growth reads as honest on the
+  estimate's error, and the detection comes one request late. On the v1.5.0 corpus it passes at lag 3. The exact
+  path detects the same run at lag 3, and its run has no entry.
+
+0.8.0 had a second entry until 0.9.0 on that corpus: data.o200k.32k.silent-front, whose truncation starts at call
+6, earlier than on v1.5.0, with two truncated requests that could not be told from honest growth. 0.9.0's exact
+repeat within its allowance (ADR 0035) makes call 12 evidence and detects the run at lag 3; the entry is deleted.
 
 0.7.0 had two other entries, until 0.8.0, on the v1.5.0 corpus: data.o200k.1m.silent-messages and
 research.glm.32k.silent-messages (new with Pi 1.5.0's shorter system prompt). 0.8.0's marginal pair (ADR 0033)
@@ -331,7 +367,9 @@ so 88 of 90 pass today).
 |---|---|
 | `run-e2.sh` | one-command entry point (CI) |
 | `setup-tokenizers.sh`, `tok/` | tokenizer installation (pinned lockfile, SHA-256-checked downloads) |
-| `tokenizers.ts` | o200k and GLM-5.3-Flash loaders, memoizing counter |
+| `tokenizers.ts` | o200k, GLM-5.3-Flash and the near-mismatch providers' loaders, memoizing counter |
+| `fetch-cousins.ts` | the near-mismatch mode's four tokenizer files, from their pinned revisions |
+| `count-profile.ts` | the count API profiles: a fake count endpoint answering from the simulator's counts |
 | `render.ts` | message normalization, chat templates, image rules |
 | `provider-sim.ts` | provider simulator: real counts, three error styles, two silent truncation styles |
 | `corpus.ts`, `content.ts` | repo corpus and the content generator |

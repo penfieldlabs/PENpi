@@ -22,6 +22,8 @@ export interface EngineStatsLike {
 	/** G2: the answers the engine named as produced from truncated input (ISO time of each answer). */
 	plateauReports?: Array<{ key: string; window: number; turns: Array<{ at: string }> }>;
 	providerErrors?: Array<{ class: string; rule: string }>;
+	/** The samples the estimate's growth rule judged (detector.ts), by request sequence number. */
+	growthChecks?: Array<{ seq: number }>;
 	notices?: number;
 	capDecisions?: number;
 	capped?: number;
