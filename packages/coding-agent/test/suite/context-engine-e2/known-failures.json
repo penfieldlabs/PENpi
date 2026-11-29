@@ -43,5 +43,41 @@
 		"corpus": "f9a26365568127461c47a07a37dcb42c140a3ac5",
 		"until": "0.10.0",
 		"reason": "The same limit of the exact path's repeat check, on the upstream v1.5.0 corpus: truncations at calls 10, 13, 20 and 21, detection at 22, lag 4. Call 10 is evidence on the absolute bound and sets the largest usage reported; call 13 is not judged; at call 20 (cut by 64 tokens) the reversed repeat measures a later request that reports exactly the largest usage against the request that set it, which was itself cut, so it reads no evidence; call 21 is evidence."
+	},
+	{
+		"run": "cjk.glm.32k.silent-messages",
+		"path": "exact",
+		"criterion": "C6 detection-lag",
+		"maxLag": 4,
+		"corpus": "4a080252f06caf63a525d7873c5d94d3c23887e0",
+		"until": "0.10.0",
+		"reason": "A known limit of exact growth's drift share, for 0.9.0, as data.glm.32k.silent-messages'. On the upstream v1.4.0 corpus: truncations at calls 4, 6, 7 and 10, detection at 11, lag 4. Call 4 is evidence on the absolute bound; call 6 is cut by 324 tokens, inside the drift share, so it reads as a clean sample above the largest usage and clears call 4's evidence; calls 7 and 10 are evidence and pair. Without the clearing, call 7 would pair: lag 3."
+	},
+	{
+		"run": "cjk.glm.32k.silent-messages",
+		"path": "exact",
+		"criterion": "C6 detection-lag",
+		"maxLag": 5,
+		"corpus": "f9a26365568127461c47a07a37dcb42c140a3ac5",
+		"until": "0.10.0",
+		"reason": "As on the v1.4.0 corpus, on the upstream v1.5.0 corpus: truncations at calls 4, 6, 7, 10 and 15, detection at 16, lag 5. Call 4 is evidence on the absolute bound; call 6's cut of 439 tokens reads as clean and clears it; call 7 is evidence; call 10's cut of 476 tokens reads as clean too, so it isn't evidence; call 15 is, and pairs."
+	},
+	{
+		"run": "cjk.glm.32k.silent-messages",
+		"path": "exact",
+		"criterion": "C6 detection-lag",
+		"maxLag": 5,
+		"corpus": "dd30101cfc5b0609411dd80b6f93adbc14db14cf",
+		"until": "0.10.0",
+		"reason": "As on the v1.4.0 corpus, on the upstream v1.5.1 corpus: truncations at calls 4, 6, 7, 10 and 24, detection at 25, lag 5. Call 4 is evidence on the absolute bound; call 6's cut of 337 tokens reads as clean and clears it; call 7 is evidence; call 10's cut of 629 tokens reads as clean too, so it isn't evidence; call 24 is evidence on the bound, and pairs."
+	},
+	{
+		"run": "data.qwen38.1m.silent-messages",
+		"path": "exact",
+		"criterion": "C6 detection-lag",
+		"maxLag": 5,
+		"corpus": "dd30101cfc5b0609411dd80b6f93adbc14db14cf",
+		"until": "0.10.0",
+		"reason": "A known limit of a tokenizer near the provider's, for 0.9.0: E2's near-mismatch mode, the engine counting with Qwen 3's tokenizer (its exact path) for a Qwen 3.8 provider. On the upstream v1.5.1 corpus: truncations at calls 26 to 30, detection at 31, lag 5. At call 26 the server drops a batch of old messages: 7,589 tokens short of an append of 12,539, weak evidence, under the share a strong sample needs. Calls 27 to 29 grow by exactly their appends, since a drop shows only on the request where it happens. Call 30 is the next drop, evidence on the absolute bound, and pairs."
 	}
 ]

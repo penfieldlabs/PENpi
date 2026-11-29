@@ -56,6 +56,17 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 const REVISION = /^[0-9a-f]{40}$/;
 
 /** E2_KNOWN_FAILURES names another file (the unit test uses it); the default is the one next to this module. */
+/**
+ * The providers the near-mismatch mode adds (tokenizers.ts ALL_TOKENIZERS beyond TOKENIZERS): a run on one of them
+ * is not in the default matrix, so its entry is not looked for there.
+ */
+const NEAR_PROVIDERS = ["qwen38", "ds-v41"];
+
+/** Whether the default matrix holds a run of this id: every id but a near-mismatch provider's (`<mix>.<tokenizer>.…`). */
+export function inDefaultMatrix(run: string): boolean {
+	return !NEAR_PROVIDERS.includes(run.split(".")[1] ?? "");
+}
+
 export function knownFailuresFile(): string {
 	return process.env.E2_KNOWN_FAILURES ?? fileURLToPath(new URL("./known-failures.json", import.meta.url));
 }

@@ -165,11 +165,12 @@ A model with no public tokenizer, or the estimate you chose, is not announced. `
     are not affected (see Fixed).
   - **What to do:** for Claude, use your own API key: the count API then judges most requests exactly.
     After a false detection, `/penpi reset-limits` clears the window the engine learned from it.
-- **With exact counting, a small silent cut can delay the warning by one request:** a cut inside exact
-  growth's drift share reads as clean, so it can clear earlier evidence; and when a cut request sets the
-  largest usage the server reports, a later, smaller cut request that reports exactly that maximum
-  reads as no evidence. E2's exact path detects three 32k runs at lag 4
-  instead of 3, a known limit until 0.10.0 (KNOWN_LIMITATIONS, "Small silent truncations").
+- **With exact counting, a small silent cut can delay the warning by one or two requests:** a cut inside
+  exact growth's drift share reads as clean, so it can clear earlier evidence; and when a cut request sets
+  the largest usage the server reports, a later, smaller cut request that reports exactly that maximum
+  reads as no evidence. E2's exact path detects four 32k runs at lag 4 or 5 instead of 3; with a
+  tokenizer near the provider's but not the same (Qwen 3's for Qwen 3.8), one 1M run detects at lag 5.
+  Known limits until 0.10.0 (KNOWN_LIMITATIONS, "Small silent truncations").
 - **With estimated counts, a server that drops the oldest messages of a long session is noticed
   one request late.**
   - **Who it affects:** models the context engine counts with an estimate. That is everything

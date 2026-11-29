@@ -11,7 +11,13 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { knownFailure, loadKnownFailures, penpiVersion, validateKnownFailures } from "./known-failures.ts";
+import {
+	inDefaultMatrix,
+	knownFailure,
+	loadKnownFailures,
+	penpiVersion,
+	validateKnownFailures,
+} from "./known-failures.ts";
 
 const dirs = process.argv.slice(2);
 if (dirs.length === 0) {
@@ -41,8 +47,10 @@ function knownReport(runs, fullMatrix) {
 		const head = `- ${entry.run} on the ${entry.path} path, ${entry.criterion} (lag at most ${entry.maxLag}, until PENpi ${entry.until}): `;
 		const m = runs.find((r) => r.id === entry.run);
 		if (!m) {
-			if (fullMatrix) fail = true;
-			return `${head}${fullMatrix ? "**FAIL**: no such run in the full matrix (check the run id)" : "not run in this directory"}. ${entry.reason}`;
+			// A near-mismatch run's entry is never in the default matrix: not run here, as in any other set.
+			const missing = fullMatrix && inDefaultMatrix(entry.run);
+			if (missing) fail = true;
+			return `${head}${missing ? "**FAIL**: no such run in the full matrix (check the run id)" : "not run in this directory"}. ${entry.reason}`;
 		}
 		const k = knownFailure(m, [entry], penpi);
 		const lag = m.silent?.lagToDetection ?? "undetected";
