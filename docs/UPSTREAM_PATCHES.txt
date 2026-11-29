@@ -202,6 +202,8 @@ packages/ai/src/providers/data/xiaomi-token-plan-sgp.json	committed model-data s
 packages/ai/src/providers/data/xiaomi.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/zai-coding-cn.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/zai.json	committed model-data snapshot (offline builds)
+packages/ai/test/oauth.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json
+packages/ai/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
 packages/coding-agent/README.md	upstream README plus a PENpi note
 packages/coding-agent/docs/settings.md	documents PENpi's compaction-off default
 packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: minimatch 11.0.3 (GHSA-g3hv-75wg-m249) sits under pi-coding-agent, as in PENpi's root lockfile, where upstream's sits at the root
@@ -402,7 +404,9 @@ packages/coding-agent/test/suite/context-engine/vitest.fast.config.ts	PENpi: con
 packages/coding-agent/test/suite/harness.ts	PENpi: an optional fixed working folder, so the context engine's honest test can replay a session
 packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/suite/virtual-models.test.ts	upstream test adapted to PENpi's compaction-off default
+packages/coding-agent/test/utilities.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json or ambient ANTHROPIC_* keys
 packages/coding-agent/vitest.config.ts	the context engine suite runs with its own config (ADR 0032)
+packages/durable/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
 packages/env/vitest.config.ts	skip daemon tests when the pi-env daemon is not built
 scripts/check-extension-graph.mjs	PENpi check: the extension's import graph and its workers (0.9.0, DP1)
 scripts/check-extension-graph.test.mjs	tests a PENpi script
@@ -435,5 +439,9 @@ scripts/run-heavy-local.sh	PENpi: the heavy test runs on a local machine (macOS 
 scripts/run-heavy-local.test.mjs	PENpi: the heavy test runs on a local machine (macOS or Linux), isolated, with one bundle
 scripts/test-live.mjs	PENpi: npm run test:live, the workspace tests with the caller's environment, only with PI_LIVE_E2E=1
 scripts/test-live.test.mjs	tests a PENpi script
+scripts/vitest-offline-guard.test.ts	tests a PENpi script
+scripts/vitest-offline-guard.ts	PENpi: strips ambient provider keys in direct vitest runs unless PI_LIVE_E2E=1
 scripts/zod-override.test.mjs	tests a PENpi dependency override
-test.sh	PENpi: npm test runs it, and it takes npm script names (test:workspaces by default)
+test.sh	PENpi: npm test runs it (isolated home, dead-port outbound proxy, no npm update notifier); takes npm script names (test:workspaces by default)
+vitest.base.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
+vitest.config.ts	PENpi: re-export vitest.base.ts so root `npx vitest run <file>` enforces the offline guard and workspace aliases
