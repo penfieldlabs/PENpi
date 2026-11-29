@@ -143,6 +143,10 @@ output such as `git diff --stat` bars can read that low.
   `data.o200k.1m.silent-messages`, the engine warns after the fourth cut request instead of the
   third.
 - **With exact counting,** the same case meets the bar.
+- **On Claude's count API, requests over 1 MB are judged on the estimate's rules,** except those near
+  the largest usage the provider has reported: a long session's requests are counted only near that
+  maximum. So in a session of a million tokens this limit applies there too, as E2 shows on
+  `data.o200k.1m.silent-messages`.
 
 **Why an estimate can't see it sooner:**
 - **What the engine compares:** a request's reported usage against what the request added.

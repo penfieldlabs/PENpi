@@ -203,7 +203,9 @@ path: the `countApi` setting in the `penpi` block, `"auto"` (default) or `"off"`
   redirect, so the key never reaches another address.
 - **What it uploads:** most requests in full, about 4 MB a request at 1M tokens, where the request
   itself, threaded, sends only the new messages. Above 1 MB of body, only the requests near the
-  largest usage, and the one before each, are counted.
+  largest usage, and the one before each, are counted; the others are judged on the estimate's
+  rules, so the estimate's known limit on a server that drops the oldest messages applies there
+  (KNOWN_LIMITATIONS).
 - **When it stops:** the count endpoints have their own rate limits, and a 429 pauses counting
   (Retry-After, or 60 s); three other failures in a row turn it off for the session, with one
   notice naming the reason, a refused beta among them.

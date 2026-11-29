@@ -263,7 +263,8 @@ until a PENpi version. Each entry names the run id (exactly; no patterns), `path
 on: `exact` or `fallback`), the criterion (only `C6 detection-lag` is supported), `maxLag`, `corpus` (the corpus
 revision it was measured on, 40 hex digits), `until` (a version) and the reason. Each run records the path it ran on
 (`path` in `<run>.json`: `exact` under a count API profile or when the engine's counting line says so, else
-`fallback`), and the summary counts the runs on each path and the runs where the exactness gate set. An entry covers
+`fallback`; and `fallback` for a silent run whose truncated requests, up to the first detection, the estimate's growth
+rule judged in part, such as a count API's requests over 1 MB), and the summary counts the runs on each path and the runs where the exactness gate set. An entry covers
 a run only when all of these hold: the id matches, the run read the entry's corpus (its `corpusRev`) and ran on the
 entry's path, that criterion is the run's only failing one, the engine detected at all and
 the lag is at most `maxLag`, and PENpi's version (the root `package.json`) is below `until`. A run on another

@@ -520,6 +520,14 @@ export async function runOne(engine: EngineUnderTest, config: RunConfig): Promis
 			gateSetAt,
 			runtimeMs: Math.round(performance.now() - started),
 		});
+		// 0.9.0: an exact run whose truncated requests, up to the first detection, the estimate's growth rule judged in
+		// part (a count API's requests over 1 MB, a fallback sample) detected on the fallback path, and is recorded so.
+		if (metrics.path === "exact" && metrics.silent) {
+			const byEstimate = new Set((stats.growthChecks ?? []).map((g) => g.seq));
+			const first = metrics.silent.engineDetectedAt[0] ?? Number.POSITIVE_INFINITY;
+			const judged = metrics.silent.at.filter((i) => i < first).map((i) => sim.calls[i].observed?.sentCount);
+			if (judged.some((seq) => seq !== undefined && byEstimate.has(seq))) metrics.path = "fallback";
+		}
 		const file = join(dir, `${config.id}.json`);
 		writeFileSync(file, JSON.stringify(metrics, null, 1));
 		const failures = metrics.criteria
