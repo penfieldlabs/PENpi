@@ -25,6 +25,12 @@ const PIN = parseCorpusPin(
 const OTHER = "f9a26365568127461c47a07a37dcb42c140a3ac5";
 /** The upstream v1.4.0 corpus, the second one the repository's entries were measured on. */
 const V140 = "4a080252f06caf63a525d7873c5d94d3c23887e0";
+/** The exact path's entries: the runs, on the corpus each was measured on. */
+const EXACT_REPEAT: Array<[string, string]> = [
+	["research.o200k.32k.silent-front", V140],
+	["data.glm.32k.silent-messages", V140],
+	["data.o200k.32k.silent-front", OTHER],
+];
 const summarize = fileURLToPath(new URL("./summarize.mjs", import.meta.url));
 const version = penpiVersion();
 /** A version after the current one, so the "known" cases do not depend on the repository's version. */
@@ -130,6 +136,7 @@ describe("E2 known failures", () => {
 		expect(entries.map((e) => [e.run, e.path, e.criterion, e.maxLag, e.corpus, e.until])).toEqual([
 			["data.o200k.1m.silent-messages", "fallback", "C6 detection-lag", 4, PIN, "0.10.0"],
 			["data.o200k.1m.silent-messages", "fallback", "C6 detection-lag", 4, V140, "0.10.0"],
+			...EXACT_REPEAT.map(([id, corpus]) => [id, "exact", "C6 detection-lag", 4, corpus, "0.10.0"]),
 		]);
 		for (const e of entries) expect(validateKnownFailures([e])).toEqual([]);
 		for (const corpus of [PIN, V140]) {
@@ -149,6 +156,22 @@ describe("E2 known failures", () => {
 				"0.9.0",
 			),
 		).toBeNull();
+	});
+
+	it("the repository's entries: the exact path's repeat limit on three 32k runs, lag 4 only, KNOWN at 0.9.0 and EXPIRED at 0.10.0", () => {
+		// A cut request sets the largest usage reported; a later, smaller cut request that reports exactly it reads as no
+		// evidence, so these runs detect at lag 4 on the exact path (a known limit for 0.9.0).
+		const entries = loadKnownFailures();
+		for (const [id, corpus] of EXACT_REPEAT) {
+			const r = run(id, { failing: ["C6"], lag: 4, corpus, path: "exact" });
+			expect(knownFailure(r, entries, "0.9.0")?.status).toBe("known");
+			expect(knownFailure(r, entries, "0.10.0")?.status).toBe("expired");
+			expect(knownFailure(run(id, { failing: ["C6"], lag: 5, corpus, path: "exact" }), entries, "0.9.0")).toBeNull();
+			expect(knownFailure(run(id, { failing: ["C6"], lag: 4, corpus }), entries, "0.9.0")).toBeNull();
+			expect(
+				knownFailure(run(id, { failing: ["C6"], lag: 4, corpus: PIN, path: "exact" }), entries, "0.9.0"),
+			).toBeNull();
+		}
 	});
 
 	it("does not cover the same failure on the other counting path, or on a run that records none; the summary names the path", () => {
