@@ -116,10 +116,12 @@ append) counts when an evidence sample comes within 30 samples (ADR 0033): on th
 corpus (`f9a263655`) that detects research.glm.32k.silent-messages at lag 2 and
 data.o200k.1m.silent-messages at lag 3. Two marginal readings alone never count, since honest
 output such as `git diff --stat` bars can read that low.
-With exact counting, when a cut request sets the largest usage the server reports, a later, smaller cut request
-that reports exactly that maximum reads as no evidence, so detection can come one request late: E2's exact path detects three 32k runs
-at lag 4 (`research.o200k.32k.silent-front` and `data.glm.32k.silent-messages` on the upstream v1.4.0 corpus,
-`data.o200k.32k.silent-front` on v1.5.0), a known limit until 0.10.0.
+With exact counting, a cut small enough to sit inside exact growth's drift share reads as clean. It can then
+clear earlier evidence, or, when a cut request sets the largest usage the server reports, a later, smaller cut
+request that reports exactly that maximum reads as no evidence. Either way detection can come one request late:
+E2's exact path detects three 32k runs at lag 4 (`research.o200k.32k.silent-front` and
+`data.glm.32k.silent-messages` on the upstream v1.4.0 corpus, `data.o200k.32k.silent-front` on v1.5.0), a known
+limit until 0.10.0.
 
 ## A server that drops the oldest messages: a late warning with the estimate
 

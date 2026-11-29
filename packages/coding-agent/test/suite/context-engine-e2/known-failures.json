@@ -33,7 +33,7 @@
 		"maxLag": 4,
 		"corpus": "4a080252f06caf63a525d7873c5d94d3c23887e0",
 		"until": "0.10.0",
-		"reason": "Lag 4 on the exact path on the upstream v1.4.0 corpus, measured with E2's exact set; taken to be the same limit of the repeat check as research.o200k.32k.silent-front's, not yet traced call by call."
+		"reason": "A known limit of exact growth's drift share, for 0.9.0. On the upstream v1.4.0 corpus: truncations at calls 9, 12, 20 and 21, detection after 21, lag 4. Call 9 is evidence on the absolute bound; call 12 drops one message of 342 tokens (the engine's own context notice), inside the drift share of its append of about 4,600, so it reads as a clean sample above the largest usage and clears call 9's evidence; calls 20 and 21 are evidence on the bound and pair. Without the clearing, call 20 would pair: lag 3."
 	},
 	{
 		"run": "data.o200k.32k.silent-front",

@@ -159,9 +159,10 @@ describe("E2 known failures", () => {
 		).toBeNull();
 	});
 
-	it("the repository's entries: the exact path's repeat limit on three 32k runs, lag 4 only, KNOWN at 0.9.0 and EXPIRED at 0.10.0", () => {
-		// A cut request sets the largest usage reported; a later, smaller cut request that reports exactly it reads as no
-		// evidence, so these runs detect at lag 4 on the exact path (a known limit for 0.9.0).
+	it("the repository's entries: the exact path's limit on three 32k runs, lag 4 only, KNOWN at 0.9.0 and EXPIRED at 0.10.0", () => {
+		// A cut small enough to sit inside exact growth's drift share reads as clean: it sets the largest usage a later
+		// repeat is measured against (research, data.o200k), or clears earlier evidence (data.glm). These runs detect at
+		// lag 4 on the exact path (a known limit for 0.9.0).
 		const entries = loadKnownFailures();
 		for (const [id, corpus] of EXACT_REPEAT) {
 			const r = run(id, { failing: ["C6"], lag: 4, corpus, path: "exact" });
