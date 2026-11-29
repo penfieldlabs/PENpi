@@ -57,14 +57,19 @@ const REVISION = /^[0-9a-f]{40}$/;
 
 /** E2_KNOWN_FAILURES names another file (the unit test uses it); the default is the one next to this module. */
 /**
- * The providers the near-mismatch mode adds (tokenizers.ts ALL_TOKENIZERS beyond TOKENIZERS): a run on one of them
- * is not in the default matrix, so its entry is not looked for there.
+ * A well-formed run id on a provider the near-mismatch mode adds (tokenizers.ts ALL_TOKENIZERS beyond TOKENIZERS), as
+ * matrix.ts builds an id: mix, tokenizer, window, mode (reasoning with its thinking level and count suffix), section.
+ * Such a run is not in the default matrix, so its entry is not looked for there.
  */
-const NEAR_PROVIDERS = ["qwen38", "ds-v41"];
+const NEAR_RUN =
+	/^(coding|research|cjk|data)\.(qwen38|ds-v41)\.(32k|128k|1m)\.(reject|silent-front|silent-messages|reasoning-(minimal|high)(-ignored|-misconfigured)?)(\.section\d+)?$/;
 
-/** Whether the default matrix holds a run of this id: every id but a near-mismatch provider's (`<mix>.<tokenizer>.…`). */
+/**
+ * Whether the default matrix holds a run of this id: every id but a well-formed near-mismatch one. A misspelled id,
+ * near-mismatch or not, is looked for, so a full-matrix summary flags it.
+ */
 export function inDefaultMatrix(run: string): boolean {
-	return !NEAR_PROVIDERS.includes(run.split(".")[1] ?? "");
+	return !NEAR_RUN.test(run);
 }
 
 export function knownFailuresFile(): string {

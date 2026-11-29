@@ -72,6 +72,15 @@
 		"reason": "As on the v1.4.0 corpus, on the upstream v1.5.1 corpus: truncations at calls 4, 6, 7, 10 and 24, detection at 25, lag 5. Call 4 is evidence on the absolute bound; call 6's cut of 337 tokens reads as clean and clears it; call 7 is evidence; call 10's cut of 629 tokens reads as clean too, so it isn't evidence; call 24 is evidence on the bound, and pairs."
 	},
 	{
+		"run": "cjk.glm.32k.silent-messages",
+		"path": "exact",
+		"criterion": "C6 detection-lag",
+		"maxLag": 4,
+		"corpus": "faac585884ae2c013a6b1400f3e9e77f10b34bac",
+		"until": "0.10.0",
+		"reason": "As on the v1.4.0 corpus, on the upstream v1.6.0 corpus (held out from tuning): truncations at calls 4, 6, 7 and 10, detection at 11, lag 4. Call 4 is evidence on the absolute bound; call 6's cut of 377 tokens reads as clean and clears it; calls 7 and 10 are evidence and pair. Without the clearing, call 7 would pair: lag 3."
+	},
+	{
 		"run": "data.qwen38.1m.silent-messages",
 		"path": "exact",
 		"criterion": "C6 detection-lag",

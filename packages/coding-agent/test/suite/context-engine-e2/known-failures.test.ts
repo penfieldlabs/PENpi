@@ -28,6 +28,8 @@ const PIN = parseCorpusPin(
 const OTHER = "f9a26365568127461c47a07a37dcb42c140a3ac5";
 /** The upstream v1.4.0 corpus, the second one the repository's entries were measured on. */
 const V140 = "4a080252f06caf63a525d7873c5d94d3c23887e0";
+/** The upstream v1.6.0 corpus, held out from tuning; one exact-path entry was measured on it. */
+const V160 = "faac585884ae2c013a6b1400f3e9e77f10b34bac";
 /** The exact path's entries: the runs, on the corpus each was measured on, and the lag measured. */
 const EXACT_ENTRIES: Array<[string, string, number]> = [
 	["research.o200k.32k.silent-front", V140, 4],
@@ -36,6 +38,7 @@ const EXACT_ENTRIES: Array<[string, string, number]> = [
 	["cjk.glm.32k.silent-messages", V140, 4],
 	["cjk.glm.32k.silent-messages", OTHER, 5],
 	["cjk.glm.32k.silent-messages", PIN, 5],
+	["cjk.glm.32k.silent-messages", V160, 4],
 	["data.qwen38.1m.silent-messages", PIN, 5],
 ];
 const summarize = fileURLToPath(new URL("./summarize.mjs", import.meta.url));
@@ -186,7 +189,7 @@ describe("E2 known failures", () => {
 				knownFailure(run(id, { failing: ["C6"], lag, corpus: unmeasured, path: "exact" }), entries, "0.9.0"),
 			).toBeNull();
 		}
-		// cjk.glm.32k.silent-messages is covered at lag 4 only on v1.4.0, where it was measured at lag 4.
+		// cjk.glm.32k.silent-messages is covered at lag 4 only on v1.4.0 and v1.6.0, where it was measured at lag 4.
 		expect(
 			knownFailure(
 				run("cjk.glm.32k.silent-messages", { failing: ["C6"], lag: 5, corpus: V140, path: "exact" }),
@@ -318,6 +321,18 @@ describe("E2 known failures", () => {
 		expect(ALL_TOKENIZERS.filter((t) => !inDefaultMatrix(`data.${t}.1m.reject`))).toEqual(
 			ALL_TOKENIZERS.filter((t) => !TOKENIZERS.includes(t)),
 		);
+		expect(inDefaultMatrix("cjk.ds-v41.128k.reasoning-high-ignored.section6000")).toBe(false);
+		// A near-mismatch id misspelled outside its tokenizer is looked for, and flagged.
+		for (const typo of [
+			"data.qwen38.1m.silent-mesages",
+			"dta.qwen38.1m.silent-messages",
+			"data.qwen38.1M.silent-messages",
+		]) {
+			expect(inDefaultMatrix(typo)).toBe(true);
+			const s = summary([run("other.run")], [entry({ run: typo })], 1, true);
+			expect(s.code).toBe(1);
+			expect(s.md).toContain("no such run in the full matrix");
+		}
 		expect(summary([run("other.run")], [entry({ run: "no.such.run" })]).md).toContain("not run in this directory");
 		const bad = summary([run(RUN, { failing: ["C6"], lag: 4 })], [entry({ criterion: "C5 truncated" })]);
 		expect(bad.code).toBe(1);
