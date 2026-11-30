@@ -34,7 +34,6 @@ describe("engine settings (penpi block)", () => {
 			serializeAs: { "faux/x": "openai-completions" },
 			replayedReasoning: { "openrouter/z-ai/glm-5.3-flash": "counted" },
 			reasoningOnlyContinuation: "continue",
-			tokenizer: "local",
 			pinUserMessages: { capFraction: 0.05, sources: ["interactive"] },
 			// PENpi's own settings are not engine settings and are left alone.
 			penfield: { env: "prod" },
@@ -50,16 +49,16 @@ describe("engine settings (penpi block)", () => {
 			serializeAs: { "faux/x": "openai-completions" },
 			replayedReasoning: { "openrouter/z-ai/glm-5.3-flash": "counted" },
 			reasoningOnlyContinuation: "continue",
-			tokenizer: "local",
 			pinUserMessages: { capFraction: 0.05, sources: ["interactive"] },
 		});
 	});
 
-	it("tokenizer takes auto, local or estimate", () => {
-		for (const v of ["auto", "local", "estimate"]) expect(read({ tokenizer: v }).options.tokenizer).toBe(v);
-		const { options, warnings } = read({ tokenizer: "offline" });
-		expect(options.tokenizer).toBeUndefined();
-		expect(warnings).toEqual(['ignoring penpi.tokenizer="offline": "auto", "local" or "estimate"']);
+	it("retired tokenizer and countApi settings warn cleanly", () => {
+		const { options, warnings } = read({ tokenizer: "local", countApi: "off" });
+		expect(options).toEqual({});
+		expect(warnings).toHaveLength(2);
+		expect(warnings[0]).toContain("penpi.tokenizer");
+		expect(warnings[1]).toContain("penpi.countApi");
 	});
 
 	it("0 or null disables the ceiling and null disables the pin", () => {
@@ -101,8 +100,14 @@ describe("engine settings (penpi block)", () => {
 		);
 	});
 
-	it("names PENpi 0.4's FIFO settings as no longer used", () => {
-		const { options, warnings } = read({ contextFloor: 0.2, contextCeiling: 0.8, emergencyCompactionRuns: 15 });
+	it("names retired settings as no longer used", () => {
+		const { options, warnings } = read({
+			contextFloor: 0.2,
+			contextCeiling: 0.8,
+			emergencyCompactionRuns: 15,
+			tokenizer: "local",
+			countApi: "auto",
+		});
 		expect(options).toEqual({});
 		expect(warnings).toHaveLength(RETIRED_SETTINGS.length);
 		for (const name of RETIRED_SETTINGS)
@@ -141,7 +146,7 @@ describe("engine settings (penpi block)", () => {
 		const { options, warnings } = read({ ratioFloor: 3, ratioCeiling: 2 });
 		expect(options).toEqual({});
 		expect(warnings).toEqual([
-			"penpi.ratioFloor=3 and penpi.ratioCeiling=2 contradict each other (ratioFloor must be at most ratioCeiling): both fall back to the defaults (0.8 and 6)",
+			"penpi.ratioFloor=3 and penpi.ratioCeiling=2 contradict each other (ratioFloor must be at most ratioCeiling): both fall back to the defaults (0.5 and 6)",
 		]);
 		expect(read({ ratioFloor: 2, ratioCeiling: 2 }).warnings).toEqual([]);
 	});

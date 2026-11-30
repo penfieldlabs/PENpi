@@ -5,28 +5,10 @@ import { kTokens, pushBounded, STATE_TYPE } from "../options.ts";
 import { describeFaults } from "../recovery.ts";
 import type { Limits, ModelState } from "../state.ts";
 
-/**
- * 0.9.0: the counting path: exact with the model's own tokenizer (its ratio), exact with the provider's count API, or the
- * estimate and why; and whether detection judges exact counts yet (the exactness gate).
- */
+/** The counting path: single cached local o200k_base BPE reconciled against provider usage. */
 function countingLine(core: EngineCore, key: string): string {
-	const gate = core.modelState(key).exactGate?.set
-		? "detection on exact counts (the exactness gate is set)"
-		: "detection on the estimate's rules until the exactness gate sets";
-	const api = core.countApi?.status();
-	if (api) {
-		const name = api.kind === "claude" ? "Claude's count_tokens" : "Gemini's countTokens";
-		if (api.off) return `counting: the estimate (${name} is off: ${api.off})`;
-		return `counting: exact, with the provider's count API (${name}); ${gate}`;
-	}
-	const path = core.exact.path();
-	if (path.path === "exact") {
-		const exactKey = core.exact.key(key);
-		const exact = exactKey ? core.modelState(exactKey) : undefined;
-		return `counting: exact, with the model's own tokenizer, ${path.entry} (ratio ${exactKey ? core.ratioFor(exactKey).toFixed(3) : "1"} over ${exact?.samples ?? 0} samples); ${gate}`;
-	}
-	if (path.path === "pending") return `counting: on the estimate while the ${path.entry ?? "model's"} tokenizer loads`;
-	return `counting: the estimate (${path.reason})`;
+	const state = core.modelState(key);
+	return `counting: local o200k_base BPE (ratio ${core.ratioFor(key).toFixed(3)} over ${state.samples} samples)`;
 }
 
 export function installDoctor(core: EngineCore): void {

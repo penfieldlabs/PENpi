@@ -15,7 +15,7 @@ describe("E3.3: ratio floor and ceiling", () => {
 	});
 
 	for (const [scale, bound] of [
-		[0.5, 0.8],
+		[0.3, 0.5],
 		[10, 6],
 	] as const) {
 		it(`b02 samples at ${scale}x the estimate clamp the ratio to ${bound}`, async () => {

@@ -46,22 +46,15 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const ALLOWED = [
 	"@earendil-works/pi-ai",
 	"@earendil-works/pi-coding-agent",
-	"@huggingface/tokenizers",
 	"@modelcontextprotocol/sdk/",
 	"js-tiktoken/lite",
-	"js-tiktoken/ranks/cl100k_base",
 	"js-tiktoken/ranks/o200k_base",
 	"pi-mcp-adapter",
 	"typebox",
 ];
 
-/** The only bare specifiers a worker's graph may import: the tokenizer libraries, and nothing else on ALLOWED. */
-export const WORKER_ALLOWED = [
-	"@huggingface/tokenizers",
-	"js-tiktoken/lite",
-	"js-tiktoken/ranks/cl100k_base",
-	"js-tiktoken/ranks/o200k_base",
-];
+/** The only bare specifiers a worker's graph may import: the tokenizer library, and nothing else on ALLOWED. */
+export const WORKER_ALLOWED = ["js-tiktoken/lite", "js-tiktoken/ranks/o200k_base"];
 
 /**
  * The one exception to "no createRequire, no non-literal import()": index.ts imports pi-mcp-adapter by its resolved

@@ -36,8 +36,4 @@ while read -r name sha; do
 	echo "$sha  $file" | sha256check -
 done < <($cache hf-files)
 
-# 3. 0.9.0: the chat templates the engine's reasoning rules were read from (reasoning-rules.test.ts renders them),
-#    each at its pinned revision and checked by SHA-256 (fetch-templates.ts).
-node "$here/fetch-templates.ts"
-
 echo "tokenizers ready: packages in $tok, GLM-5.3-Flash files in $hf"

@@ -408,7 +408,7 @@ describe("the serializer estimate matches Pi's real converters", () => {
 	}
 
 	it("B2: 3,000 tokens of reasoning plus 200 of text: the budget counts both, the detector's part leaves the reasoning out", () => {
-		const reasoning = "We count every event type in the file by hand, line by line, keeping a tally. ".repeat(200);
+		const reasoning = "We count every event type in the file by hand, line by line, keeping a tally. ".repeat(160);
 		const text = "The most common event type is order.shipped (412), then order.created (380). ".repeat(12);
 		expect(textTokens(reasoning)).toBeGreaterThan(2_500);
 		expect(textTokens(reasoning)).toBeLessThan(3_600);

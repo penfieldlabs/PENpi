@@ -47,8 +47,14 @@ const NUMBERS: Array<[keyof EngineOptions, number, number]> = [
 ];
 const BOOLEANS: Array<keyof EngineOptions> = ["calibrate", "notice", "noticeRepeats"];
 const PIN_SOURCES: PinSource[] = ["interactive", "rpc", "extension"];
-/** PENpi 0.4 FIFO settings: no longer read (0.5.0 replaced FIFO with the context engine). */
-export const RETIRED_SETTINGS = ["contextFloor", "contextCeiling", "emergencyCompactionRuns"] as const;
+/** Retired PENpi settings: no longer read. */
+export const RETIRED_SETTINGS = [
+	"contextFloor",
+	"contextCeiling",
+	"emergencyCompactionRuns",
+	"tokenizer",
+	"countApi",
+] as const;
 /**
  * The `penpi` block's settings that are PENpi's own, not the engine's (config.ts, PenpiSettings). With the engine's
  * names they are every key the block may hold; any other key is reported (0.6.1), with the closest known name.
@@ -69,8 +75,6 @@ const ENGINE_OTHER_SETTINGS = [
 	"replayedReasoning",
 	"reasoningOnlyContinuation",
 	"silentDetection",
-	"tokenizer",
-	"countApi",
 	"pinUserMessages",
 	"faults",
 	"production",
@@ -281,16 +285,6 @@ export function engineOptionsFromSettings(
 		const v = s.silentDetection;
 		if (v === "auto" || v === "off") out.silentDetection = v;
 		else warn(`ignoring ${label("silentDetection")}=${JSON.stringify(v)}: "auto" or "off"`);
-	}
-	if (s.tokenizer !== undefined) {
-		const v = s.tokenizer;
-		if (v === "auto" || v === "local" || v === "estimate") out.tokenizer = v;
-		else warn(`ignoring ${label("tokenizer")}=${JSON.stringify(v)}: "auto", "local" or "estimate"`);
-	}
-	if (s.countApi !== undefined) {
-		const v = s.countApi;
-		if (v === "auto" || v === "off") out.countApi = v;
-		else warn(`ignoring ${label("countApi")}=${JSON.stringify(v)}: "auto" or "off"`);
 	}
 	if (s.pinUserMessages !== undefined) {
 		const v = pinSettings(s.pinUserMessages, warn);

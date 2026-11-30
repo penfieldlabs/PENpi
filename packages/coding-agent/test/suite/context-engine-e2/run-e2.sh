@@ -34,24 +34,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 pkg="$(cd "$here/../../.." && pwd)" # packages/coding-agent
 started=$(date +%s)
 
-preset() { local name="${1%%=*}"; [ -n "${!name+x}" ] || export "$1"; }
-exact_path() { preset E2_EXACT=1; preset PENPI_TOKENIZER=local; }
-case "${E2_SET:-}" in
-	"") ;;
-	exact) exact_path; preset E2_PLANTED=1; preset E2_CACHE_SPLIT=1; preset E2_TEMPLATE_TOKENS=2; preset E2_REASONING_TEMPLATE=drop ;;
-	fallback-forced) preset PENPI_TOKENIZER=estimate ;;
-	mismatch) exact_path; preset E2_TOKENIZERS=o200k; preset E2_ENGINE_ENTRY=glm5 ;;
-	near-qwen) exact_path; preset E2_TOKENIZERS=qwen38; preset E2_ENGINE_ENTRY=qwen3; preset E2_PLANTED=1 ;;
-	near-deepseek) exact_path; preset E2_TOKENIZERS=ds-v41; preset E2_ENGINE_ENTRY=ds-v32; preset E2_PLANTED=1 ;;
-	count-claude-exact | count-claude-constant | count-gemini-flash | count-gemini-gemini4)
-		api="${E2_SET#count-}"; preset E2_COUNT_API="${api%%-*}"; preset E2_COUNT_PROFILE="${api#*-}"
-		preset E2_TOKENIZERS=o200k
-		[ "$E2_SET" = count-claude-constant ] && preset E2_EXPECT_GATE=never
-		;;
-	*) echo "E2: unknown E2_SET $E2_SET (see the head of this script)" >&2; exit 3 ;;
-esac
-[ -n "${E2_SET:-}" ] && preset E2_ENGINE_LABEL="$E2_SET"
-
 # The sessions' working directory is under the scratch path, and Pi puts it in the system prompt, so request sizes
 # depend on the path's length (README, Determinism). One fixed path, whatever the checkout's location, keeps runs
 # comparable between CI, the gate and any machine. E2_SCRATCH overrides it; keep the same length to compare runs.
@@ -66,16 +48,10 @@ fi
 if [ "${E2_SKIP_SETUP:-0}" != 1 ]; then
 	"$here/setup-tokenizers.sh" || { echo "E2: tokenizer setup failed" >&2; exit 3; }
 fi
-# The near-mismatch sets' four tokenizer files, from their pinned revisions (fetch-cousins.ts), whatever E2_SKIP_SETUP.
-case "${E2_SET:-}" in
-	near-*) node "$here/fetch-cousins.ts" || { echo "E2: the near-mismatch tokenizer files could not be fetched" >&2; exit 3; } ;;
-esac
 
 # Resolve the engine once and snapshot it, so every worker loads the same bytes.
 if [ -n "${E2_ENGINE:-}" ]; then
 	src="$E2_ENGINE"; label="${E2_ENGINE_LABEL:-custom}"
-elif [ "${CONTEXT_ENGINE_BASELINE:-}" = 1 ]; then
-	src="${E2_BASELINE_FILE:-$here/../context-engine/reference/r1-context-engine.ts}"; label="${E2_ENGINE_LABEL:-baseline}"
 else
 	src="$pkg/../../.pi/extensions/penpi/engine/index.ts"; label="${E2_ENGINE_LABEL:-revised}"
 fi

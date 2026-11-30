@@ -23,7 +23,6 @@ import { createTestExtensionsResult, createTestResourceLoader } from "../../util
 import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
 import { createContextEngine, type EngineOptions, newStats, textTokens } from "./engine.ts";
 import { finalTurn, report, scriptedModel, syntheticText, toolTurn, workExtension } from "./helpers.ts";
-import * as P2 from "./reference/p2-context-engine.ts";
 
 const MODEL = { id: "faux-32k", contextWindow: 32_000, maxTokens: 4_000 };
 const INTRO =
@@ -129,13 +128,12 @@ describe("the user-message pin: sources and order", () => {
 		const out: Record<string, string> = {};
 		for (const unrecorded of ["pin", "skip"] as const) {
 			const dir = mkdtempSync(join(tmpdir(), "ce-pin-"));
-			// Before p3: the p2 engine (pin off, no source records).
-			const p2stats = P2.newStats();
+			// Older session written without the context engine (no recorded input-source entries).
 			const first = await setup(
 				{},
 				{
 					sessionManager: SessionManager.create(dir, dir),
-					factory: P2.createContextEngine({ stats: p2stats }) as ExtensionFactory,
+					factory: (() => {}) as ExtensionFactory,
 				},
 			);
 			await said(first, RULES);

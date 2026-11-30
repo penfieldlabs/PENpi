@@ -159,10 +159,10 @@ describe("G1: provider error classes", () => {
 	const combinedFixtures = ERROR_FIXTURES.filter((f) => f.render && f.expected.class === "combined-output-caused");
 	for (const fixture of combinedFixtures) {
 		it(`g1 e2e ${fixture.id}: output room learned, retried, window unchanged`, async () => {
-			// The provider's real context is 30,500; the second request carries about 26,700 input tokens
-			// and asks for 16,384 output tokens (the round-1 baseline: 4,096): input + output > context,
-			// the input alone fits with about 3,800 tokens to spare.
-			const context = 30_500;
+			// The provider's real context is 33,000; the second request carries about 29,400 input tokens
+			// and asks for 16,384 output tokens: input + output > context, while input alone fits with
+			// about 3,600 tokens to spare.
+			const context = 33_000;
 			const t = await setup(
 				({ maxTokens, promptTokens }) =>
 					promptTokens + (maxTokens ?? 0) > context

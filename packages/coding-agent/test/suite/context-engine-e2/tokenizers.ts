@@ -3,25 +3,18 @@
  * checked against its pins before anything is loaded):
  *   o200k   js-tiktoken o200k_base (OpenAI GPT-4o / GPT-4.1 / o-series)
  *   glm     GLM-5.3-Flash tokenizer.json from huggingface.co/zai-org/GLM-5.3-Flash (@huggingface/tokenizers)
- * 0.9.0, for the near-mismatch mode only (not in the default matrix, selected with E2_TOKENIZERS):
- *   qwen38  Qwen 3.8's tokenizer.json (the engine's `qwen38` entry)
- *   ds-v41  DeepSeek V4.1-Flash's tokenizer.json (the engine's `ds-v41flash` entry)
- * each read from the engine's own cache folder for E2 (E2_ENGINE_TOKENIZER_DIR), where fetch-cousins.ts places it by its
- * SHA-256, and checked against the size and hash the engine's table pins.
  * Every encoder treats the special-token strings it knows as single tokens, as a server does when it
  * tokenizes a rendered chat template.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { COUSINS, cousinFile } from "./fetch-cousins.ts";
 import { HF_FILES, TOK_DIR, verifiedHfFile, verifiedRequire } from "./tokenizer-cache.ts";
 
-export type TokenizerName = "o200k" | "glm" | "qwen38" | "ds-v41";
+export type TokenizerName = "o200k" | "glm";
 /** The default matrix's tokenizers. */
 export const TOKENIZERS: TokenizerName[] = ["o200k", "glm"];
-/** Every tokenizer E2_TOKENIZERS can select: the default two and the near-mismatch mode's providers. */
-export const ALL_TOKENIZERS: TokenizerName[] = [...TOKENIZERS, "qwen38", "ds-v41"];
+export const ALL_TOKENIZERS: TokenizerName[] = [...TOKENIZERS];
 
 export interface Tokenizer {
 	name: TokenizerName;
@@ -37,7 +30,6 @@ function packageVersion(name: string): string {
 
 let o200k: Tokenizer | undefined;
 let glm: Tokenizer | undefined;
-let cousin: Tokenizer | undefined;
 
 function loadO200k(): Tokenizer {
 	const require = verifiedRequire();
@@ -75,31 +67,7 @@ async function loadGlm(): Promise<Tokenizer> {
 	};
 }
 
-/** A near-mismatch provider's tokenizer, from its verified file in the engine's cache folder for E2. */
-function loadCousin(name: "qwen38" | "ds-v41"): Tokenizer {
-	const entry = COUSINS[name];
-	const require = verifiedRequire();
-	const { Tokenizer: HfTokenizer } = require("@huggingface/tokenizers") as {
-		Tokenizer: new (
-			json: unknown,
-			config: unknown,
-		) => { encode(text: string, options: { add_special_tokens: boolean }): { ids: number[] } };
-	};
-	const version = packageVersion("@huggingface/tokenizers");
-	const encoder = new HfTokenizer(JSON.parse(cousinFile(entry).toString("utf8")), {});
-	return {
-		name,
-		source: `@huggingface/tokenizers ${version}, ${entry.repo} tokenizer.json sha256 ${entry.sha256.slice(0, 12)}`,
-		count: (text) => encoder.encode(text, { add_special_tokens: false }).ids.length,
-	};
-}
-
 export async function loadTokenizer(name: TokenizerName): Promise<Tokenizer> {
-	if (name === "qwen38" || name === "ds-v41") {
-		// One run's provider at a time, and one run per worker: keep only the last one loaded.
-		if (cousin?.name !== name) cousin = loadCousin(name);
-		return cousin;
-	}
 	if (name === "o200k") {
 		o200k ??= loadO200k();
 		return o200k;

@@ -75,26 +75,17 @@ export interface ModelState {
 		provider?: string;
 	}>;
 	/** The previous successful sample (send sequence number and reported usage). */
-	lastSample?: { seq: number; reported: number; exactRendered?: number };
+	lastSample?: { seq: number; reported: number };
 	/**
-	 * 0.9.0: the exactness gate (detector.ts, design section 5): judged exact samples matching on deltas and totals in a
-	 * row, for one exact key; set after EXACT_GATE_SAMPLES. Not persisted. A mismatch after it sets never drops it; a
-	 * provider switch or another model or tokenizer does.
-	 */
-	exactGate?: { key: string; matches: number; set: boolean };
-	/** 0.9.0: the rendered exact size of the request that set maxReported, when it was counted whole. */
-	maxRendered?: number;
-	/**
-	 * D24: the upstream provider that served the previous sample, when the response names it (OpenRouter's
+	 * The upstream provider that served the previous sample, when the response names it (OpenRouter's
 	 * `provider` field). Providers behind one route count tokens differently. Not persisted.
 	 */
 	servedBy?: string;
 	/**
-	 * D24: per upstream provider, its last sample (with its place in the append chain, for judging a switch
-	 * sample against it), and the detector state of providers not serving now (their running maximum and
-	 * evidence, set aside at a switch and restored when they serve again). Not persisted.
+	 * Per upstream provider, its last sample (with its place in the append chain, for judging a switch
+	 * sample against it), and the detector state of providers not serving now. Not persisted.
 	 */
-	providerLast?: Map<string, { seq: number; reported: number; chain: number; cum: number; slack: number }>;
+	providerLast?: Map<string, { seq: number; reported: number; chain: number; cum: number }>;
 	providerParked?: Map<
 		string,
 		{
@@ -222,11 +213,9 @@ export function newEngineState(faults: FaultConfig | undefined) {
 		outCache: new Map<string, { message: AgentMessage; out: AgentMessage }>(),
 		/**
 		 * The request just sent. `seq` numbers every request; `appendOnly` says its message list extends
-		 * the previous request's (request-only notice tails excluded), `appendedText` is the estimate of the
-		 * appended messages without images (`appendedSlack` what their floor takes off it, see textTokensFloor;
-		 * `appendedImages` the estimate of their images), `noticeDrop` the
-		 * estimate of the previous request's notice, `noticeAdd` that of this request's own notice,
-		 * `afterLengthStop` that the appended messages include an answer cut at the output limit.
+		 * the previous request's (request-only notice tails excluded), `appendedText` is the BPE count of the
+		 * appended messages without images, `noticeDrop` is the previous request's notice, `noticeAdd` is this
+		 * request's own notice, and `afterLengthStop` marks a turn following a length stop.
 		 */
 		lastSent: undefined as
 			| {
@@ -237,56 +226,24 @@ export function newEngineState(faults: FaultConfig | undefined) {
 					seq: number;
 					appendOnly: boolean;
 					appendedText: number;
-					appendedSlack: number;
 					appendedReplay: number;
 					appendedAsText: number;
 					appendedImages: number;
 					noticeDrop: number;
 					noticeAdd: number;
 					afterLengthStop: boolean;
-					/**
-					 * 0.9.0: the model's template stops rendering reasoning the previous request rendered (exact.ts
-					 * reasoningDropped), so the provider's count falls by it: the estimate's growth rule can't judge this
-					 * append.
-					 */
-					reasoningDropped?: boolean;
-					/**
-					 * D24: the append chain this request belongs to, the text appended along it so far, and what the
-					 * floor takes off that.
-					 */
+					/** Append chain id and cumulative text appended along this chain. */
 					chain: number;
 					cum: number;
-					slack: number;
-					/**
-					 * 0.9.0: the request's exact count and the exact ratio's key, when every part of it was counted
-					 * (exact.ts). A mixed request has none: its sample moves the fallback ratio only.
-					 */
-					exact?: number;
-					exactKey?: string;
-					/** 0.9.0: what exact detection reads (exact.ts exactRequest), the entry counting it, and an assumed name. */
-					exactRequest?: import("./exact.ts").ExactRequest;
-					exactEntry?: string;
-					exactAssumed?: boolean;
-					/** The model's template tokens around tool calls (tokenizers/reasoning.ts), when pinned. */
-					exactTemplate?: import("./tokenizers/reasoning.ts").TemplateTokens;
-					/** 0.9.0 count APIs (countapi.ts): the planned request's end, what it appended, and its count. */
-					plannedTail?: import("./countapi.ts").PlannedTail;
-					appendedCounts?: import("./countapi.ts").AppendedCounts;
-					count?: import("./countapi.ts").CountSlot;
-					/** A counted sample: which count API, and what Gemini's rules read of its history. */
-					countApi?: import("./countapi.ts").CountedSample;
 			  }
 			| undefined,
 		sendSeq: 0,
 		/**
-		 * D24: the append chain. Consecutive append-only requests form one chain (a cut, a rebuild, any other
-		 * request that is not append-only, or one right after a length stop starts the next); `appendCum` is the
-		 * text appended along the chain, `appendSlack` what the floor takes off it.
-		 * The usage difference between two samples of one chain should be about the difference of their sums.
+		 * Consecutive append-only requests form one chain (a cut, rebuild, non-append request, or length stop
+		 * starts the next); `appendCum` is the BPE text count appended along the chain.
 		 */
 		appendChain: 0,
 		appendCum: 0,
-		appendSlack: 0,
 		/** D25: per capped section, the cap (and window) the last request saw; reset at each session start. */
 		sectionCapSeen: {} as Record<string, { cap: number; window: number }>,
 		/** Whether this session's first aligned request has checked the latest cut's header format. */
@@ -358,12 +315,12 @@ export function newEngineState(faults: FaultConfig | undefined) {
 
 export type EngineState = ReturnType<typeof newEngineState>;
 
-/** 0.9.0: a Claude model's ratio before its first sample, on the fallback path (state.ts priorRatio). */
-export const CLAUDE_PRIOR = 1.6;
+/** Initial ratio prior for Claude models against local o200k_base BPE before the first usage sample. */
+export const CLAUDE_PRIOR = 1.15;
 
 /** A model key ("provider/id") naming a Claude model, by provider or id. */
 export function isClaudeKey(key: string): boolean {
-	return /claude|anthropic/i.test(key.split("#")[0]);
+	return /claude|anthropic/i.test(key);
 }
 
 export function installState(core: EngineCore): void {
@@ -399,10 +356,7 @@ export function installState(core: EngineCore): void {
 	 *   estimate (1.57 summed), so a first request priced at 1 is about 40% low.
 	 */
 	function priorRatio(key: string): number {
-		if (key.includes("#")) return 1;
-		const known = [...st.models.entries()]
-			.filter(([k, m]) => m.samples > 0 && !k.includes("#"))
-			.map(([, m]) => m.ratio);
+		const known = [...st.models.values()].filter((m) => m.samples > 0).map((m) => m.ratio);
 		return Math.max(isClaudeKey(key) ? CLAUDE_PRIOR : 1, ...known);
 	}
 

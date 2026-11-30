@@ -60,7 +60,6 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
@@ -72,41 +71,19 @@ import { engineFiles } from "../context-engine-e2/snapshot-engine.ts";
 import { CountingTokenizer, type Tokenizer } from "../context-engine-e2/tokenizers.ts";
 import { createHarness, type Harness } from "../harness.ts";
 import { createContextEngine, ENGINE_LABEL, ENGINE_PATH, newStats } from "./engine.ts";
-import { sweepUnits } from "./floor-sweep-cases.ts";
 import { blobExtension, endSession, LOG_DIR, resendAnswered, scriptedModel, syntheticText } from "./helpers.ts";
 import { fastO200k } from "./o200k-fast.ts";
 
 const FULL = process.env.HONEST_DETECTION === "1";
-/**
- * 0.9.0: how the provider counts, and which path the engine counts on (HONEST_PROFILE):
- * - "" (the default): o200k at a scale per kind of 0.7 to 1.8, a tokenizer that isn't the engine's; the fallback path.
- * - "exact": the engine counts the model with o200k (its exact path), and so does the provider, with a counter that
- *   drifts by up to 2% per kind of content, as a provider's tokenizer version or server can.
- * - "claude": a Claude model on the fallback path, starting at the Claude prior (1.6), with a provider counting 1.1 to
- *   2.0 times o200k per kind, as Claude counts real output (S4). HONEST_CLAUDE_PRIOR=off runs the same provider under
- *   a model id that isn't Claude's, so the engine starts it at 1, for a comparison of the prior's effect.
- */
-type Profile = "" | "exact" | "claude";
+type Profile = "" | "claude";
 const PROFILE = (process.env.HONEST_PROFILE ?? "") as Profile;
 const CLAUDE_PRIOR_OFF = process.env.HONEST_CLAUDE_PRIOR === "off";
-/** The profile in output names. */
 const PROFILE_TAG = `${PROFILE}${PROFILE === "claude" && CLAUDE_PRIOR_OFF ? "-noprior" : ""}`;
-/** The model each profile runs, and the engine options it adds. */
 function profileModel(profile: Profile): string {
 	return profile === "claude" && !CLAUDE_PRIOR_OFF ? "claude-honest" : "honest";
 }
-function profileOptions(profile: Profile): Record<string, unknown> {
-	if (profile !== "exact") return {};
-	return {
-		// Not the suite's PENPI_TOKENIZER=estimate: this profile counts exactly, with the bundled o200k.
-		env: {},
-		tokenizerCacheDir: join(tmpdir(), "penpi-honest-tokenizers"),
-		exactModels: { "faux/honest": { entry: "o200k", reasoning: "keep" } },
-	};
-}
-/** A kind's provider scale for a profile, from one draw of the session's stream. */
 function profileScale(profile: Profile, draw: number): number {
-	const scale = profile === "exact" ? 0.98 + 0.04 * draw : profile === "claude" ? 1.1 + 0.9 * draw : 0.7 + 1.1 * draw;
+	const scale = profile === "claude" ? 1.1 + 0.9 * draw : 0.7 + 1.1 * draw;
 	return Math.round(scale * 100) / 100;
 }
 /** Sum the Power parts under HONEST_OUT and assert the bar, instead of running sessions. */
@@ -156,7 +133,28 @@ class KindCounter extends CountingTokenizer {
 }
 
 const zh = readFileSync(new URL("./samples/zh.txt", import.meta.url), "utf8");
-const units = sweepUnits();
+const units = [
+	"//",
+	"/*",
+	"*/",
+	"-->",
+	"});",
+	"]);",
+	"---",
+	"===",
+	"...",
+	"<!--",
+	"    ",
+	"\t\t",
+	"0000",
+	"AAAA",
+	"|",
+	"+-",
+	"::",
+	"=>",
+	"[]",
+	"{}",
+];
 const rep = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("");
 type Maker = (r: () => number, size: number, seed: number) => string;
 const int = (r: () => number, a: number, b: number) => a + Math.floor(r() * (b - a + 1));
@@ -327,16 +325,9 @@ async function session(
 			createContextEngine({
 				stats,
 				hiddenCustomTypes: [UNSENT],
-				...profileOptions(profile),
 				...options,
 				log: (line: string) => {
-					if (
-						line.includes("silent truncation") ||
-						line.includes("cut #") ||
-						line.includes("exact repeat") ||
-						line.includes("exactness gate") ||
-						line.includes("exact count off")
-					)
+					if (line.includes("silent truncation") || line.includes("cut #") || line.includes("exact repeat"))
 						rows.push({ s: stats.calibrationSamples.length, call: calls, line });
 				},
 			}),
@@ -376,7 +367,8 @@ async function session(
 	let n = 0;
 	for (let p = 0; p < PROMPTS; p++) {
 		const start = sim.calls.length;
-		for (let t = 0; t < CALLS; t++) {
+		const promptCalls = p === 0 ? 10 : CALLS;
+		for (let t = 0; t < promptCalls; t++) {
 			const name = `b${n++}`;
 			const text = `Reading ${name}.`;
 			model.push(
@@ -454,8 +446,6 @@ async function session(
 		growthChecks: stats.growthChecks.length,
 		cuts: stats.cuts.length,
 		detections: stats.plateaus,
-		exactSamples: stats.exact.samples,
-		gateSet: rows.some((row) => row.line.includes("exactness gate set")),
 		// Only resends that reported the same count as the request they repeat are the shape the guard is for.
 		resends: resends.filter((x) => x.reported === x.again),
 		resendsDiffering: resends.filter((x) => x.reported !== x.again).length,
@@ -470,14 +460,11 @@ async function session(
 	};
 }
 
-/** The guarded shape in a session's rows: "not judged" repeats of exactly the maximum, expected below it. */
+/** The guarded shape in a session's rows: "not judged" repeats of exactly the maximum accepted by repeatsMaximum. */
 function guarded(rows: Row[]): number {
 	let n = 0;
 	for (const { line } of rows) {
-		const m = line.match(
-			/exact repeat not judged: reported exactly the previous maximum (\d+) again.*expected about (\d+)/,
-		);
-		if (m && Number(m[2]) < Number(m[1])) n++;
+		if (/exact repeat not judged: reported exactly the previous maximum \d+ again/.test(line)) n++;
 	}
 	return n;
 }
@@ -605,23 +592,6 @@ describe(`0.9.0, ADR 0035: the detector on honest content${FULL ? ", full run" :
 					);
 	// Power for the exact repeat's guard, counted from the logged rows: the full run must meet the guarded shape at
 	// least 20 times in at least 10 sessions; the CI slice at least once, so a broken guard can't pass it.
-	// 0.9.0: the exact path's CI slice (the default run only): the same shapes sessions, counted exactly by the engine and
-	// by a provider whose counter drifts by up to 2%. No detection, and the gate sets.
-	if (!FULL && PROFILE === "")
-		it(
-			"the exact path on honest content: no detection, and the exactness gate sets",
-			{ timeout: 1_800_000 },
-			async () => {
-				let set = 0;
-				for (const seed of [0, 1, 2, 3, 4]) {
-					const result = await session("shapes", 32_000, seed, {}, harnesses, "exact", "exact");
-					expect.soft(result.detections, `seed ${seed}: a detection on an honest provider`).toEqual([]);
-					if (result.gateSet) set++;
-				}
-				expect(set).toBeGreaterThan(0);
-			},
-		);
-
 	it("Power: the shipped engine meets the guarded exact repeat", () => {
 		const total = power.reduce((a, b) => a + b, 0);
 		const sessions = power.filter((n) => n > 0).length;

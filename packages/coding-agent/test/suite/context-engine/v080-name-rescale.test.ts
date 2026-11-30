@@ -78,9 +78,9 @@ async function caseTwo(rescale: boolean) {
 			phase === "grow"
 				? 8_000
 				: phase === "fill"
-					? LIMIT - 1_400 - tokens - 20
+					? LIMIT - 1_500 - tokens - 20
 					: phase === "a"
-						? 2_200
+						? 1_900
 						: phase === "b"
 							? 150
 							: phase === "drop"
@@ -93,7 +93,7 @@ async function caseTwo(rescale: boolean) {
 	};
 	for (let n = 0; n < 14; n++) model.push(step(n));
 	model.push(finalTurn("done"));
-	await s.harness.session.prompt(`First task: ${syntheticText(5_200, 3).replace(/\s+/g, " ")}`);
+	await s.harness.session.prompt(`First task: ${syntheticText(4_500, 3).replace(/\s+/g, " ")}`);
 	return { ...s, sim };
 }
 

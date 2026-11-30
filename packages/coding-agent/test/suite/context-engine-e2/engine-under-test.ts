@@ -7,8 +7,6 @@ import { snapshotEngine } from "./snapshot-engine.ts";
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The engine PENpi ships: the module directory's entry file. */
 export const ENGINE_FILE = resolve(HERE, "../../../../../.pi/extensions/penpi/engine/index.ts");
-export const BASELINE_FILE =
-	process.env.E2_BASELINE_FILE ?? resolve(HERE, "../context-engine/reference/r1-context-engine.ts");
 
 /** The parts of the engine API the harness uses; every engine version has them. */
 export interface EngineStatsLike {
@@ -72,18 +70,18 @@ export async function loadEngine(): Promise<EngineUnderTest> {
 		};
 	};
 	const explicit = process.env.E2_ENGINE;
-	if (explicit || process.env.CONTEXT_ENGINE_BASELINE === "1") {
-		const source = explicit ? resolve(explicit) : BASELINE_FILE;
+	if (explicit) {
+		const source = resolve(explicit);
 		const { entry: path, sha, dir } = snapshotEngine(source);
 		const mod = (await import(/* @vite-ignore */ path)) as Module;
 		if (snapshotEngine(path).sha !== sha) throw new Error(`E2: ${path} changed while loading`);
 		const original = existsSync(join(dir, "SOURCE")) ? readFileSync(join(dir, "SOURCE"), "utf8").trim() : source;
 		return finish(mod, {
-			label: process.env.E2_ENGINE_LABEL ?? (explicit ? `custom-${basename(source, ".ts")}` : "baseline"),
+			label: process.env.E2_ENGINE_LABEL ?? `custom-${basename(source, ".ts")}`,
 			source: process.env.E2_ENGINE_SOURCE ?? original,
 			loaded: path,
 			sha256: sha,
-			via: explicit ? "E2_ENGINE (snapshot)" : "CONTEXT_ENGINE_BASELINE=1 (snapshot)",
+			via: "E2_ENGINE (snapshot)",
 		});
 	}
 	const file = ENGINE_FILE;
