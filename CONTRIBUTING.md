@@ -19,10 +19,9 @@ absolute checkout path short; the suite has known path-length sensitivity docume
 
 1. `npm run check` — biome + type-check (incl. `check:penpi` for the extension) +
    supply-chain checks.
-2. `npm test` — all workspace tests, including the PENpi extension suite (`npm test -w penpi`)
-   and the context engine suite (`npm run test:context-engine`). Run `npm run setup:tokenizers`
-   once first: it installs the pinned tokenizers the engine suite counts with (npm registry and
-   huggingface.co, into a git-ignored directory of the repository).
+2. `npm run test:penpi` — fast offline PENpi gate (scripts, extension, fast context-engine suite).
+   Run full `npm test` before merging when `packages/**` or shared config changes (run
+   `npm run setup:tokenizers` once first for the E2/honest-provider real-tokenizer tests).
 3. If you made an architectural/behavioral decision, add or update an ADR in
    [`docs/adr/`](docs/adr/) (see [ADR 0001](docs/adr/0001-record-architecture-decisions.md)).
 4. If you touched a live path (auth, hooks, MCP tools), verify it per

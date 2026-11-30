@@ -32,7 +32,7 @@ function clip(text: string, max: number): string {
 /**
  * Each tool call in a branch paired with its result entry (D16, Later 8, N7): `callOfResult` maps a result entry to
  * its call's label and entry, `resultOfBlock` maps "<call entry>#<block index>" to the result entry. context_search
- * names a call's result; context_recall (0.6.1) returns it with the call.
+ * names a call's result; context_recall returns it with the call.
  */
 /**
  * Whether the lookup tools may show an entry: one that contributes messages, and not one the host never sends. A
@@ -217,7 +217,7 @@ export function installSearch(core: EngineCore): void {
 				results,
 				found,
 				...(own ? {} : { viaCall: callEntry ?? "" }),
-				// 0.8.0: a result hit names its call (a snippet marked `call: ` already shows it).
+				// a result hit names its call (a snippet marked `call: ` already shows it).
 				...(own && label ? { from: clip(label.replace(/\s+/g, " ").trim(), FROM_MAX) } : {}),
 			});
 		}
@@ -236,7 +236,7 @@ export function installSearch(core: EngineCore): void {
 		const lines: string[] = [];
 		let used = 0;
 		const shown: Hit[] = [];
-		// 0.8.0: `offset` skips that many matches in the same order, so the model can page past the cap.
+		// `offset` skips that many matches in the same order, so the model can page past the cap.
 		for (const hit of matched.slice(offset)) {
 			if (shown.length >= limit) break;
 			const where = hit.inView ? (hit.capped ? "in view, shown capped" : "in view") : "out of view";

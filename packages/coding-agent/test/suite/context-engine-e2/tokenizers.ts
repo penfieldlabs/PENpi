@@ -104,3 +104,15 @@ export class CountingTokenizer {
 		return n;
 	}
 }
+
+const sharedCounters = new Map<TokenizerName, CountingTokenizer>();
+
+/** Module-scoped CountingTokenizer cache shared across test cases in the same worker. */
+export async function sharedCounter(name: TokenizerName): Promise<CountingTokenizer> {
+	let c = sharedCounters.get(name);
+	if (!c) {
+		c = new CountingTokenizer(await loadTokenizer(name));
+		sharedCounters.set(name, c);
+	}
+	return c;
+}

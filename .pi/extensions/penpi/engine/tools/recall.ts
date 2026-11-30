@@ -56,10 +56,10 @@ export function installRecall(core: EngineCore): void {
 			);
 			const offset = Math.max(0, params.offset ?? 0);
 			const slice = text.slice(offset, offset + page);
-			// 0.6.1 (the 0.6.0 gate's candidate s10): a tool call's entry holds only the call, e.g.
+			// a tool call's entry holds only the call, e.g.
 			// `read({"path":...})`, and the model took that for the whole answer. On the entry's last page, each call's
 			// result follows: in full when it fits what is left of the page, else a line naming its entry to recall.
-			// 0.6.1 review: what is left is counted in tokens, each result at its own density (a result can be far denser
+			// what is left is counted in tokens, each result at its own density (a result can be far denser
 			// than its call), and the pointer lines count too; when not even a pointer fits, one line says how many more.
 			const results: string[] = [];
 			const shown: string[] = [];

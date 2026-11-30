@@ -57,7 +57,7 @@ export const RETIRED_SETTINGS = [
 ] as const;
 /**
  * The `penpi` block's settings that are PENpi's own, not the engine's (config.ts, PenpiSettings). With the engine's
- * names they are every key the block may hold; any other key is reported (0.6.1), with the closest known name.
+ * names they are every key the block may hold; any other key is reported, with the closest known name.
  */
 export const PENPI_OWN_SETTINGS = [
 	"penfield",
@@ -79,7 +79,7 @@ const ENGINE_OTHER_SETTINGS = [
 	"faults",
 	"production",
 ] as const;
-/** Pairs whose first value must be below the second (0.6.1): each is checked alone, so the pair was not. */
+/** Pairs whose first value must be below the second: each is checked alone, so the pair was not. */
 const ORDERED_PAIRS: Array<[keyof EngineOptions, keyof EngineOptions, string]> = [
 	["lowWater", "highWater", "below"],
 	["ratioFloor", "ratioCeiling", "at most"],
@@ -302,7 +302,7 @@ export function engineOptionsFromSettings(
 				`${label(name)} is no longer used: PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md); remove it from settings.json`,
 			);
 	}
-	// 0.6.1: values valid alone can still contradict each other (the second reviewer: lowWater 0.9 with highWater
+	// values valid alone can still contradict each other (the second reviewer: lowWater 0.9 with highWater
 	// 0.5 gave 86 cuts instead of 8). An inconsistent pair falls back to the defaults, both values.
 	const options = out as Record<string, number | undefined>;
 	for (const [lower, upper, relation] of ORDERED_PAIRS) {
@@ -311,14 +311,14 @@ export function engineOptionsFromSettings(
 		const high = options[upper] ?? (DEFAULTS[upper] as number);
 		const ok = relation === "below" ? low < high : low <= high;
 		if (ok) continue;
-		// 0.6.1 review (N4): the pair falls back, not only the value that was set.
+		// the pair falls back, not only the value that was set.
 		warn(
 			`${label(lower)}=${low} and ${label(upper)}=${high} contradict each other (${lower} must be ${relation} ${upper}): both fall back to the defaults (${DEFAULTS[lower]} and ${DEFAULTS[upper]})`,
 		);
 		delete options[lower];
 		delete options[upper];
 	}
-	// 0.6.1: a misspelled key was ignored without a word.
+	// a misspelled key was ignored without a word.
 	const known = new Set(knownSettings());
 	for (const key of Object.keys(s)) {
 		if (known.has(key)) continue;

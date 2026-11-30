@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { installProviderSim } from "../context-engine-e2/provider-sim.ts";
-import { CountingTokenizer, loadTokenizer, TOKENIZERS } from "../context-engine-e2/tokenizers.ts";
+import { sharedCounter, TOKENIZERS } from "../context-engine-e2/tokenizers.ts";
 import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
 import { createContextEngine, newStats } from "./engine.ts";
 import { blobExtension, finalTurn, scriptedModel } from "./helpers.ts";
@@ -84,7 +84,7 @@ async function session(tokenizer: (typeof TOKENIZERS)[number], blobs: Record<str
 	// Honest: rejects only above the declared window, never truncates, reports exactly what it counted.
 	const sim = installProviderSim(harness, {
 		tokenizer,
-		counter: new CountingTokenizer(await loadTokenizer(tokenizer)),
+		counter: await sharedCounter(tokenizer),
 		limit: WINDOW,
 		mode: "reject",
 		errorStyle: "anthropic",

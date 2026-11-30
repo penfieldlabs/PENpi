@@ -101,7 +101,7 @@ export async function searchTranscripts(
 		excludeFile?: string;
 		hiddenCustomTypes?: string[];
 		/**
-		 * 0.6.1 review: search only sessions whose header `cwd` is this one. For a folder that is not the cwd's own
+		 * search only sessions whose header `cwd` is this one. For a folder that is not the cwd's own
 		 * (a custom `sessionDir`, which Pi keeps flat for every project), as Pi's `SessionManager.list` filters it.
 		 */
 		onlyCwd?: string;

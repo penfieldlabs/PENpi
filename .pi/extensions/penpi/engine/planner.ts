@@ -427,7 +427,7 @@ export function installPlanner(core: EngineCore): void {
 	}
 
 	/**
-	 * 0.9.0: the leaf a request is planned at, when the session moved on during the handler's await (an extension that
+	 * the leaf a request is planned at, when the session moved on during the handler's await (an extension that
 	 * appends a message from a timer, say). Pi sends the messages as they were before the await, so the plan is made
 	 * against the index at that leaf, and the next request walks on from it.
 	 */
@@ -615,13 +615,13 @@ export function installPlanner(core: EngineCore): void {
 				stats.alignMismatches++;
 				st.alignMismatches++;
 				log(`align mismatch window=${idx.items.length} event=${messages.length}`);
-				// 0.6.1: say so, once per session. Until now this was only counted, and the engine stepped aside unseen.
+				// say so, once per session. Until now this was only counted, and the engine stepped aside unseen.
 				if (!st.alignWarned) {
 					st.alignWarned = true;
 					const warning =
 						`context-engine: this request's ${messages.length} messages do not match the engine's record of the session (${idx.items.length} entries), so they were sent uncut: the engine is not managing the window while this lasts, and the request can outgrow it. ` +
 						`The likely cause is another extension adding or removing messages in Pi's "context" event; see KNOWN_LIMITATIONS. /${opts.commandName} doctor counts these requests.`;
-					// 0.6.1 review (N1): in print and json mode the UI drops notifications, so the warning goes to stderr.
+					// in print and json mode the UI drops notifications, so the warning goes to stderr.
 					if (ctx.hasUI) ctx.ui.notify(warning, "warning");
 					else process.stderr.write(`${warning}\n`);
 				}

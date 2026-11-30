@@ -108,7 +108,7 @@ export function isReasoningDetails(signature: string | undefined): boolean {
 export const ERROR_TOOL_IMAGE_PLACEHOLDER = "(image attached after the tool results)";
 
 /**
- * 0.6.0 (Pi 1.4.0, splitErrorToolResultImages): anthropic-messages, and bedrock-converse-stream for a Claude model,
+ * anthropic-messages, and bedrock-converse-stream for a Claude model,
  * reject images in an error tool result. Pi sends the result with each run of images replaced by a placeholder line,
  * and the images after all tool results under a caption naming the call. The images are counted in messageTokens;
  * this is the placeholders and the caption. (Bedrock's check also reads the model's name; the engine sees its id,

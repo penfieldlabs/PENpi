@@ -141,7 +141,7 @@ export function penfieldServerEntry(cfg: PenfieldConfig, opts: EnsureMcpOptions 
 /**
  * A server entry from the global mcp.json with PENpi's server defaults under it; a non-object entry is left as is.
  *
- * 0.6.1: a stdio server (one with a `command`) gets PENpi's Penfield credentials empty in its `env`: the bearer
+ * a stdio server (one with a `command`) gets PENpi's Penfield credentials empty in its `env`: the bearer
  * (`PENFIELD_JWT`, which PENpi publishes in `process.env` for the adapter's penfield entry, `bearerTokenEnv`) and the
  * API key (`PENPI_PENFIELD_API_KEY`). pi-mcp-adapter 7.x starts a stdio server with all of `process.env` and then the
  * server's own `env` over it (server-manager.ts resolveEnv), so every stdio server got them; Pi's shell already strips

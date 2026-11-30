@@ -25,7 +25,7 @@ import type { PenfieldConfig } from "./config.ts";
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** The error a TokenManager gives when there is no login to use (none stored, refused, or logged out: 0.6.1). */
 export const LOGIN_REQUIRED = "Penfield device login required — run /penpi login";
-/** 0.6.1: the device login's code expired before it was approved. */
+/** the device login's code expired before it was approved. */
 export const DEVICE_CODE_EXPIRED = "the Penfield login code expired before it was approved — run /penpi login again";
 
 /** Whether anything is at the token store's path (a symbolic link counts; a logout removes it). */
@@ -40,7 +40,7 @@ function storeExists(path: string): boolean {
 const EXPIRY_SKEW_MS = 60_000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 /**
- * 0.6.1: the refresh lock beside the token store, shared by every PENpi process on the machine. Penfield rotates
+ * the refresh lock beside the token store, shared by every PENpi process on the machine. Penfield rotates
  * refresh tokens and refuses a used one (`invalid_grant`), so two processes refreshing with the same token leave one
  * of them logged out. A lock older than refreshLockStaleMs() is taken over, so a crashed process cannot block logins;
  * a waiter gives up waiting after refreshLockWaitMs() and refreshes without it.
@@ -48,7 +48,7 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const REFRESH_LOCK_POLL_MS = 100;
 
 /**
- * How old a refresh lock must be before another process takes it over (0.6.1 review). A holder makes at most four
+ * How old a refresh lock must be before another process takes it over. A holder makes at most four
  * sequential Penfield requests under the lock: a refresh makes the two discovery requests, the token request and the
  * one retry after `invalid_grant`; a logout makes the two discovery requests and the two revocations, all within
  * REVOKE_TIMEOUT_MS. Each request has requestTimeoutMs() (PENPI_PENFIELD_TIMEOUT_MS), so a live holder is never older
@@ -191,7 +191,7 @@ export type RevokeOutcome =
 	/** The refresh token was revoked (the access token's revocation is sent too, best effort: Penfield ignores it). */
 	| { kind: "revoked" }
 	| { kind: "no-endpoint" }
-	/** The metadata names a revocation endpoint outside PENpi's trusted origins: nothing was sent (0.6.1 review, R1). */
+	/** The metadata names a revocation endpoint outside PENpi's trusted origins: nothing was sent. */
 	| { kind: "untrusted"; reason: string }
 	/** Penfield answered with an HTTP error. */
 	| { kind: "refused"; reason: string }
@@ -206,7 +206,7 @@ class RevokeRefused extends Error {}
 export const REVOKE_TIMEOUT_MS = 20_000;
 
 /**
- * `/penpi logout` (0.6.1): take the refresh lock (so a refresh in another process finishes first and one that starts
+ * `/penpi logout`: take the refresh lock (so a refresh in another process finishes first and one that starts
  * later finds the store gone), revoke the stored refresh token (and access token) at Penfield, then remove the store
  * whatever the revocation came to. A symbolic link at the store's path is removed, not what it points at. In API-key
  * mode there is no stored login to revoke. Returns whether a store was there and what revoking it came to.
@@ -228,7 +228,7 @@ export async function logoutStoredLogin(
 		let revocation: RevokeOutcome = { kind: "nothing" };
 		if (cfg.authMode !== "apiKey" && (stored?.refreshToken || stored?.accessToken)) {
 			const tm = new TokenManager(cfg);
-			// 0.6.1 review (P1): the limit can fire while the access token's best-effort request hangs, after the refresh
+			// the limit can fire while the access token's best-effort request hangs, after the refresh
 			// token was revoked; that is a revoked login, not an unreachable Penfield.
 			revocation = await withTimeout(tm.revoke(stored), timeoutMs, "Penfield revocation").catch(
 				(error): RevokeOutcome =>
@@ -303,7 +303,7 @@ export class TokenManager {
 	/** Cached OAuth endpoints discovered from the authorization-server metadata. */
 	private oauthMeta?: OAuthEndpoints;
 	/**
-	 * 0.6.1 review: whether this process has seen the token store, by reading it or writing it. Once it has, a missing
+	 * whether this process has seen the token store, by reading it or writing it. Once it has, a missing
 	 * store means a logout (`/penpi logout`, here or in another session): the in-memory pair is dropped, not used to
 	 * refresh, and a refresh's result is not written back. A process that never read or wrote it (an unwritable folder:
 	 * every write failed) has only its in-memory pair, and keeps using it.
@@ -407,7 +407,7 @@ export class TokenManager {
 	// Never starts a device ceremony — that would block startup. Throws instead,
 	// directing the user to run `/penpi login` (handled by login()).
 	private async deviceRefresh(): Promise<string> {
-		// 0.6.1: read the store again first. Another PENpi process may have refreshed since this one last read it, and
+		// read the store again first. Another PENpi process may have refreshed since this one last read it, and
 		// Penfield refuses a refresh token once it has been used, so this process's own copy may be spent.
 		const fresh = this.validStored();
 		if (fresh) return fresh;
@@ -449,7 +449,7 @@ export class TokenManager {
 	}
 
 	/**
-	 * 0.6.1, `/penpi logout`: revoke a stored login at Penfield's advertised `revocation_endpoint` (RFC 7009, a public
+	 * revoke a stored login at Penfield's advertised `revocation_endpoint` (RFC 7009, a public
 	 * client: `client_id` in the body): the refresh token first, then the access token. Penfield ends the refresh token;
 	 * an access token already handed out keeps working until it expires (checked against Penfield for 0.6.1), but it is
 	 * sent too. Never throws: the outcome says what happened.
@@ -492,7 +492,7 @@ export class TokenManager {
 			error instanceof RevokeRefused
 				? { kind: "refused", reason: errorText(error) }
 				: { kind: "unreachable", reason: errorText(error) };
-		// 0.6.1 review (R2): the refresh token is what ends the login. Once it is revoked the outcome is "revoked";
+		// the refresh token is what ends the login. Once it is revoked the outcome is "revoked";
 		// the access token's revocation follows as best effort (Penfield does not end access tokens: checked for 0.6.1).
 		if (stored.refreshToken) {
 			try {
@@ -564,9 +564,9 @@ export class TokenManager {
 		this.assertTrustedEndpoint(m.device_authorization_endpoint, "device_authorization_endpoint");
 		this.assertTrustedEndpoint(m.token_endpoint, "token_endpoint");
 		if (m.registration_endpoint) this.assertTrustedEndpoint(m.registration_endpoint, "registration_endpoint");
-		// 0.6.1: /penpi logout sends the refresh token here, so it is held to the same origins.
+		// /penpi logout sends the refresh token here, so it is held to the same origins.
 		// Only logout uses the revocation endpoint, so an untrusted one is dropped, not thrown: refresh and login use this
-		// same discovery and must not fail over it (0.6.1 review, R1). Logout reports the reason.
+		// same discovery and must not fail over it. Logout reports the reason.
 		let revocationEndpoint = m.revocation_endpoint;
 		let revocationRefused: string | undefined;
 		if (revocationEndpoint) {
@@ -668,7 +668,7 @@ export class TokenManager {
 				intervalMs += 5000;
 				continue;
 			}
-			// 0.6.1: Penfield answers an expired device code with invalid_grant (RFC 8628 names it expired_token).
+			// Penfield answers an expired device code with invalid_grant (RFC 8628 names it expired_token).
 			if (j.error === "invalid_grant" || j.error === "expired_token") throw new Error(DEVICE_CODE_EXPIRED);
 			throw new Error(`Penfield device-code polling failed: ${j.error ?? res.status}`);
 		}
@@ -703,7 +703,7 @@ export class TokenManager {
 	}
 
 	private persist(t: TokenResponse, clientId?: string, login = false): string {
-		// 0.6.1 review: a refresh that finished after a logout must not bring the store back; only a login writes a new one.
+		// a refresh that finished after a logout must not bring the store back; only a login writes a new one.
 		if (!login && this.loggedOut()) throw new Error(LOGIN_REQUIRED);
 		// A refresh response may omit refresh_token (and clientId) when unchanged —
 		// don't clobber the stored values to null, or the next refresh breaks.

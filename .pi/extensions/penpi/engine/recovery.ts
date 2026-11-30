@@ -183,7 +183,7 @@ export function classifyProviderError(errorMessage: string | undefined, provider
 		content: [],
 	} as unknown as AssistantMessage;
 	const { limit, requested } = parseOverflow(text);
-	// 0.6.0: Pi 1.4's isContextOverflow also matches any HTTP 413 (Copilot's request-size error). With no token
+	// Pi 1.4's isContextOverflow also matches any HTTP 413 (Copilot's request-size error). With no token
 	// numbers it states a byte limit (images, a large payload), not a token window: no window is learned from it, and
 	// it is left to Pi, as 0.5.x did with it. The 413s Pi 1.1.0 already counted (Anthropic's request_too_large,
 	// Cerebras' bodiless 413) still recover as overflows, as in 0.5.x.

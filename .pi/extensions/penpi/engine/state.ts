@@ -272,7 +272,7 @@ export function newEngineState(faults: FaultConfig | undefined) {
 		replayShares: new Map<string, number[]>(),
 		replayWarned: new Set<string>(),
 		/**
-		 * 0.6.1: requests whose messages did not line up with the engine's index (another extension adding or changing
+		 * requests whose messages did not line up with the engine's index (another extension adding or changing
 		 * messages in Pi's `context` event), sent uncut; and whether the user was told, once per session.
 		 */
 		alignMismatches: 0,

@@ -1,6 +1,6 @@
 # 36. Exact token counts: the model's own tokenizer, or the provider's count API
 
-- Status: Accepted
+- Status: Superseded by ADR-0037
 - Date: 2026-11-28
 
 ## Context

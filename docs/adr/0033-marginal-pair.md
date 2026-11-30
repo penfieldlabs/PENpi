@@ -1,6 +1,6 @@
 # 33. A marginal sample and an evidence sample detect silent truncation together
 
-- Status: Accepted
+- Status: Superseded by ADR-0037
 - Date: 2026-11-07
 
 ## Context
