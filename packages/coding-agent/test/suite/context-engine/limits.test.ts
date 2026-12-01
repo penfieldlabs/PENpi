@@ -135,4 +135,51 @@ describe("context engine: effective limits", () => {
 		// because cache-warming requests legitimately send max_tokens 1 through the same hook.
 		expect(sim.calls[0]?.maxTokens).toBe(1);
 	});
+
+	it("drops Anthropic thinking when clamped max_tokens <= 1024 instead of emitting budget_tokens >= max_tokens", async () => {
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		const fakePi = {
+			on: (event: string, fn: (event: unknown, ctx: unknown) => unknown) => {
+				handlers.set(event, fn);
+			},
+			registerTool: () => {},
+			registerCommand: () => {},
+			registerFlag: () => {},
+			getFlag: () => undefined,
+			appendEntry: () => {},
+			events: { on: () => {}, emit: () => {} },
+		};
+		const stats = newStats();
+		createContextEngine({ stats, defaultWindow: 2_000 })(fakePi as never);
+		const beforeReq = handlers.get("before_provider_request");
+		expect(beforeReq).toBeDefined();
+		const tightModel = { id: "claude-sonnet-4-6", provider: "anthropic", contextWindow: 1_400, maxTokens: 4_000 };
+		const ctx = {
+			model: tightModel,
+			modelRegistry: { find: () => tightModel },
+			sessionManager: { getBranch: () => [] },
+		};
+		// maxOutput capped at floor(0.5 * 1400) = 700 <= 1024 -> thinking must be dropped
+		const tight = beforeReq!(
+			{ payload: { max_tokens: 4_000, thinking: { type: "enabled", budget_tokens: 2_048 } } },
+			ctx,
+		) as Record<string, unknown>;
+		expect(tight.max_tokens).toBe(700);
+		expect(tight.thinking).toBeUndefined();
+
+		// When allowed > 1024 (floor(0.5 * 2500) = 1250), thinking stays enabled with budget_tokens < max_tokens
+		const roomyModel = { id: "claude-sonnet-4-6", provider: "anthropic", contextWindow: 2_500, maxTokens: 4_000 };
+		const roomyCtx = {
+			model: roomyModel,
+			modelRegistry: { find: () => roomyModel },
+			sessionManager: { getBranch: () => [] },
+		};
+		const roomy = beforeReq!(
+			{ payload: { max_tokens: 4_000, thinking: { type: "enabled", budget_tokens: 3_000 } } },
+			roomyCtx,
+		) as { max_tokens: number; thinking: { budget_tokens: number } };
+		expect(roomy.max_tokens).toBe(1250);
+		expect(roomy.thinking.budget_tokens).toBe(1249);
+		expect(roomy.thinking.budget_tokens).toBeLessThan(roomy.max_tokens);
+	});
 });

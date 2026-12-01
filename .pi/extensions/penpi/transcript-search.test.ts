@@ -57,6 +57,38 @@ describe("searchTranscripts", () => {
 		expect(r.matches.map((m) => m.role)).toEqual(["user"]);
 	});
 
+	it("skips session headers and !!command bashExecution entries marked excludeFromContext", async () => {
+		const dir = fixtureDir({
+			"a.jsonl": [
+				JSON.stringify({ type: "session", version: 3, id: "s1", cwd: "/tmp/SECRET_TOKEN_1", timestamp: 1 }),
+				JSON.stringify({
+					type: "message",
+					message: {
+						role: "bashExecution",
+						command: "echo SECRET_TOKEN_1",
+						output: "SECRET_TOKEN_1",
+						excludeFromContext: true,
+						timestamp: 2,
+					},
+				}),
+				JSON.stringify({
+					type: "message",
+					message: {
+						role: "bashExecution",
+						command: "echo visible SECRET_TOKEN_1",
+						output: "visible SECRET_TOKEN_1",
+						excludeFromContext: false,
+						timestamp: 3,
+					},
+				}),
+			],
+		});
+		const r = await searchTranscripts(dir, "SECRET_TOKEN_1");
+		expect(r.matches).toHaveLength(1);
+		expect(r.matches[0].role).toBe("bashExecution");
+		expect(r.matches[0].snippet).toContain("visible SECRET_TOKEN_1");
+	});
+
 	it("respects limit and flags truncation", async () => {
 		const dir = fixtureDir({ "a.jsonl": Array.from({ length: 5 }, (_, i) => msg("user", `hit ${i} match`)) });
 		const r = await searchTranscripts(dir, "match", { limit: 2 });

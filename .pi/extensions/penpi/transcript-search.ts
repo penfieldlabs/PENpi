@@ -160,10 +160,14 @@ export async function searchTranscripts(
 					continue;
 				}
 				// State entries (appendEntry: extension and engine state, such as the context engine's cut
-				// records with their system prompt sections) are not conversation (D19): their memory text
-				// would come back as tool output, outside the fence.
-				if (entry.type === "custom") continue;
+				// records with their system prompt sections) and session headers are not conversation: their text
+				// must not come back as tool output outside the fence.
+				if (entry.type === "custom" || entry.type === "session") continue;
 				if (entry.type === "custom_message" && hidden.has(String(entry.customType ?? ""))) continue;
+				if (entry.type === "message") {
+					const msg = entry.message as { role?: string; excludeFromContext?: boolean } | undefined;
+					if (msg?.role === "bashExecution" && msg.excludeFromContext) continue;
+				}
 				const { role, text, ts } = entryText(entry);
 				// System entries are operator and harness instructions, not conversation memory.
 				if (role === "system") continue;

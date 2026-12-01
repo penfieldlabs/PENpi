@@ -100,7 +100,7 @@ describe("engine settings (penpi block)", () => {
 		);
 	});
 
-	it("names retired settings as no longer used", () => {
+	it("names retired settings as no longer used with their actual retirement version", () => {
 		const { options, warnings } = read({
 			contextFloor: 0.2,
 			contextCeiling: 0.8,
@@ -112,6 +112,9 @@ describe("engine settings (penpi block)", () => {
 		expect(warnings).toHaveLength(RETIRED_SETTINGS.length);
 		for (const name of RETIRED_SETTINGS)
 			expect(warnings.some((w) => w.startsWith(`penpi.${name} is no longer used`))).toBe(true);
+		expect(warnings.find((w) => w.startsWith("penpi.contextFloor"))).toContain("PENpi 0.5.0");
+		expect(warnings.find((w) => w.startsWith("penpi.tokenizer"))).toContain("PENpi 0.10.0");
+		expect(warnings.find((w) => w.startsWith("penpi.countApi"))).toContain("PENpi 0.10.0");
 	});
 
 	it("names PENpi 0.4's FIFO environment variables as no longer used", () => {

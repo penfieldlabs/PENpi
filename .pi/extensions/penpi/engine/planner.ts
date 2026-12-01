@@ -110,19 +110,38 @@ export function decideCap(
 export function applyCap(message: AgentMessage, entryId: string, decision: CapDecision): AgentMessage {
 	if (message.role === "bashExecution") {
 		if (decision.chars === undefined) return message;
-		const bash = message as AgentMessage & { output?: string };
-		const output = bash.output ?? "";
-		if (output.length <= decision.chars) return message;
-		const head = Math.floor(decision.chars * 0.75);
-		const tail = decision.chars - head;
-		const marker =
-			`\n\n[context-engine: output characters ${head}-${output.length - tail} of ${output.length} are not shown here. ` +
-			`The full content is kept verbatim in session entry ${entryId}; read it with ` +
-			`${RECALL_TOOL}({ "entry": "${entryId}", "offset": ${head} }).]\n\n`;
-		return {
-			...message,
-			output: output.slice(0, head) + marker + output.slice(output.length - tail),
-		} as AgentMessage;
+		const bash = message as AgentMessage & { command?: string; output?: string };
+		const origCommand = bash.command ?? "";
+		const origOutput = bash.output ?? "";
+		if (formatBashExecution(bash).length <= decision.chars) return message;
+		const cmdStartOffset = "Ran `".length;
+		const outputStartOffset = `Ran \`${origCommand}\`\n\`\`\`\n`.length;
+		const cmdBudget = Math.max(200, decision.chars - Math.min(origOutput.length, Math.floor(decision.chars * 0.6)));
+		let command = origCommand;
+		let capped = false;
+		if (origCommand.length > cmdBudget) {
+			const head = Math.floor(cmdBudget * 0.75);
+			const tail = cmdBudget - head;
+			const marker =
+				` [context-engine: command characters ${head}-${origCommand.length - tail} of ${origCommand.length} are not shown here; ` +
+				`read entry ${entryId} with ${RECALL_TOOL}({ "entry": "${entryId}", "offset": ${cmdStartOffset + head} })] `;
+			command = origCommand.slice(0, head) + marker + origCommand.slice(origCommand.length - tail);
+			capped = true;
+		}
+		const outBudget = Math.max(200, decision.chars - Math.min(origCommand.length, cmdBudget));
+		let output = origOutput;
+		if (origOutput.length > outBudget) {
+			const head = Math.floor(outBudget * 0.75);
+			const tail = outBudget - head;
+			const marker =
+				`\n\n[context-engine: output characters ${head}-${origOutput.length - tail} of ${origOutput.length} are not shown here. ` +
+				`The full content is kept verbatim in session entry ${entryId}; read it with ` +
+				`${RECALL_TOOL}({ "entry": "${entryId}", "offset": ${outputStartOffset + head} }).]\n\n`;
+			output = origOutput.slice(0, head) + marker + origOutput.slice(origOutput.length - tail);
+			capped = true;
+		}
+		if (!capped) return message;
+		return { ...message, command, output } as AgentMessage;
 	}
 	const blocks = contentBlocks(message);
 	const imageCount = blocks.filter((b) => b.type === "image").length;
@@ -497,7 +516,7 @@ export function installPlanner(core: EngineCore): void {
 			for (let k = blocks.length - 1; k >= 0; k--) {
 				const block = blocks[k];
 				if (block.type !== "image" || dropped.has(k)) continue;
-				const cost = imageTokens(block);
+				const cost = imageTokens(block, opts.defaultImageTokens);
 				if (cost <= room) room -= cost;
 				else {
 					dropped.add(k);

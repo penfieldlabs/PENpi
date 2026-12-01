@@ -50,11 +50,19 @@ export function installRecall(core: EngineCore): void {
 			const text = textOfContent(content);
 			const limits = core.resolveLimits(ctx);
 			const density = textTokens(text) / Math.max(1, text.length);
-			const page = Math.min(
-				params.limit ?? Number.POSITIVE_INFINITY,
+			const requestedLimit =
+				typeof params.limit === "number" && Number.isFinite(params.limit)
+					? Math.max(1, Math.floor(params.limit))
+					: Number.POSITIVE_INFINITY;
+			const maxPage = Math.max(
+				1,
 				Math.floor((core.maxUnitTokens(limits) * 0.9) / Math.max(density, 0.05) / core.ratioFor(limits.key)),
 			);
-			const offset = Math.max(0, params.offset ?? 0);
+			const page = Math.min(requestedLimit, maxPage);
+			const offset =
+				typeof params.offset === "number" && Number.isFinite(params.offset)
+					? Math.max(0, Math.floor(params.offset))
+					: 0;
 			const slice = text.slice(offset, offset + page);
 			// a tool call's entry holds only the call, e.g.
 			// `read({"path":...})`, and the model took that for the whole answer. On the entry's last page, each call's

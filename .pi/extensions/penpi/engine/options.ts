@@ -75,7 +75,7 @@ export interface EngineOptions {
 	 * detector never counts replayed reasoning either way. Whether a provider counts it depends on the model
 	 * and the request options (current Claude models keep and count earlier thinking, older ones strip it), and
 	 * under-counting risks rejections or silent truncation while over-counting only wastes window, so set
-	 * "ignored" only on evidence: a measured calibration ratio pinned at the 0.8 floor with thinking on.
+	 * "ignored" only on evidence: a measured calibration ratio pinned at the 0.5 floor with thinking on.
 	 */
 	replayedReasoning: Record<string, "counted" | "ignored">;
 	/**

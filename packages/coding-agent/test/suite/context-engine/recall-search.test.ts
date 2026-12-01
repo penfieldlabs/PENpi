@@ -550,4 +550,93 @@ describe("context_recall hidden entries, bashExecution, and self-recall fences",
 		expect(recallExcluded).toBe(`No readable entry ${excludedBashId}`);
 		expect(recallLookup).toBe(`No readable entry ${lookupResultId}`);
 	});
+
+	it("bashExecution cap offsets align verbatim with formatBashExecution, caps huge commands, and guards invalid recall limits", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-32k", contextWindow: 32_000, maxTokens: 4_000 }],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [createContextEngine({ stats: newStats(), silentDetection: "off" })],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		const numberedLines = Array.from(
+			{ length: 3000 },
+			(_, i) => `LINE_${String(i).padStart(4, "0")}_PAYLOAD_DATA`,
+		).join("\n");
+		const longCmd = `node -e ${Array.from({ length: 6000 }, (_, i) => `k${String(i).padStart(4, "0")}`).join("_")}`;
+		const outBashId = harness.sessionManager.appendMessage({
+			role: "bashExecution",
+			command: "cat ops/numbered.log",
+			output: numberedLines,
+			exitCode: 0,
+			cancelled: false,
+			truncated: false,
+			timestamp: Date.now(),
+		});
+		const cmdBashId = harness.sessionManager.appendMessage({
+			role: "bashExecution",
+			command: longCmd,
+			output: "",
+			exitCode: 0,
+			cancelled: false,
+			truncated: false,
+			timestamp: Date.now(),
+		});
+
+		const model = scriptedModel(harness);
+		let sentOutText = "";
+		let sentCmdText = "";
+		const replies: string[] = [];
+		model.push(
+			(context) => {
+				for (const m of context.messages) {
+					if (m.role !== "user" || !Array.isArray(m.content)) continue;
+					const t = m.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+					if (t.includes("ops/numbered.log")) sentOutText = t;
+					if (t.includes("node -e k0000")) sentCmdText = t;
+				}
+				const outOffsetMatch = sentOutText.match(/"offset": (\d+)/);
+				const outOffset = outOffsetMatch ? Number(outOffsetMatch[1]) : -1;
+				return fauxAssistantMessage(
+					[fauxToolCall("context_recall", { entry: outBashId, offset: outOffset, limit: 60 }, { id: "r-out" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				const cmdOffsetMatch = sentCmdText.match(/"offset": (\d+)/);
+				const cmdOffset = cmdOffsetMatch ? Number(cmdOffsetMatch[1]) : -1;
+				return fauxAssistantMessage(
+					[fauxToolCall("context_recall", { entry: cmdBashId, offset: cmdOffset, limit: 40 }, { id: "r-cmd" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage(
+					[fauxToolCall("context_recall", { entry: outBashId, offset: 0, limit: 0 }, { id: "r-zero" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxText("done")]);
+			},
+		);
+		await harness.session.prompt("Verify bash offsets.");
+		const [recallAtOutOffset, recallAtCmdOffset, recallZeroLimit] = replies;
+
+		const outHeadMatch = sentOutText.match(/output characters (\d+)-/);
+		expect(outHeadMatch).not.toBeNull();
+		const outHead = Number(outHeadMatch![1]);
+		expect(recallAtOutOffset).toContain(numberedLines.slice(outHead, outHead + 30));
+
+		const cmdHeadMatch = sentCmdText.match(/command characters (\d+)-/);
+		expect(cmdHeadMatch).not.toBeNull();
+		const cmdHead = Number(cmdHeadMatch![1]);
+		expect(recallAtCmdOffset).toContain(longCmd.slice(cmdHead, cmdHead + 25));
+
+		// limit <= 0 is clamped to at least 1 char rather than returning an empty broken slice
+		expect(recallZeroLimit).toContain("R");
+	});
 });

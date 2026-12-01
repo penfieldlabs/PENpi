@@ -347,13 +347,10 @@ export function installState(core: EngineCore): void {
 	core.modelState = modelState;
 
 	/**
-	 * A key's ratio before its first sample.
-	 * - An exact key (`model#tokenizer`, exact.ts) starts at 1: the exact count is the tokenizer's own.
-	 * - A fallback key starts at the densest ratio known on the fallback path: the safe prior, which under-sends until
-	 *   learned. Exact keys are left out of that pool: their ratios sit near 1, and would leave the estimate's
-	 *   under-count on CJK, base64 or minified JSON unscaled.
-	 * - A Claude model starts at CLAUDE_PRIOR at least: on 73 real tool outputs Claude counts a median 1.60 times the
-	 *   estimate (1.57 summed), so a first request priced at 1 is about 40% low.
+	 * A key's ratio before its first calibration sample.
+	 * - Starts at the densest ratio already learned in this session (safe prior, under-sending until calibrated).
+	 * - A Claude model starts at CLAUDE_PRIOR (1.15) at minimum, reflecting Claude's higher token-per-o200k-token
+	 *   ratio on code and structured tool output before the first usage sample arrives.
 	 */
 	function priorRatio(key: string): number {
 		const known = [...st.models.values()].filter((m) => m.samples > 0).map((m) => m.ratio);

@@ -286,10 +286,14 @@ export function installLimits(core: EngineCore): void {
 		if (asked > 1 || sent === undefined) st.lastOutputLimit = { sent, lowered: changed };
 		const thinking = next.thinking as { budget_tokens?: number } | undefined;
 		if (changed && thinking && typeof thinking.budget_tokens === "number" && typeof next.max_tokens === "number") {
-			next.thinking = {
-				...thinking,
-				budget_tokens: Math.min(thinking.budget_tokens, Math.max(1024, (next.max_tokens as number) - 1)),
-			};
+			if (next.max_tokens <= 1024) {
+				delete next.thinking;
+			} else {
+				next.thinking = {
+					...thinking,
+					budget_tokens: Math.min(thinking.budget_tokens, Math.max(1024, next.max_tokens - 1)),
+				};
+			}
 		}
 		if (!changed) return undefined;
 		stats.clampedOutput++;

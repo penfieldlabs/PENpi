@@ -37,10 +37,7 @@ until it expires or is used; the logout message says which. Before revoking, log
 the refresh lock if another session holds it, up to 80 seconds by default.
 Uninstalling PENpi does not remove the store; its output says where it is.
 
-A session checks only whether the store exists, not whose login it holds. After `/penpi logout`
-and a `/penpi login` as a different account, a session that was idle through both finds a store
-again and keeps the old account's access token, up to 24 hours, so its memory goes to the old
-account. After logging in as a different account, restart the PENpi sessions that were running.
+After `/penpi logout` and `/penpi login` as a different account, running sessions switch or invalidate their in-memory access token on the next request by checking the stored token's account identity (`sub` / `clientId`); however, any Penfield connection the MCP adapter already has open keeps its existing bearer until it reconnects or its session ends.
 
 ## Penfield credentials and the programs PENpi starts
 
@@ -116,17 +113,6 @@ append) counts when an evidence sample comes within 30 samples (ADR 0033): on th
 corpus (`f9a263655`) that detects research.glm.32k.silent-messages at lag 2 and
 data.o200k.1m.silent-messages at lag 3. Two marginal readings alone never count, since honest
 output such as `git diff --stat` bars can read that low.
-With exact counting, a cut small enough to sit inside exact growth's drift share reads as clean. It can then
-clear earlier evidence, or, when a cut request sets the largest usage the server reports, a later, smaller cut
-request that reports exactly that maximum reads as no evidence. Either way detection can come one or two requests
-late. E2's exact path detects four 32k runs late: `research.o200k.32k.silent-front` and
-`data.glm.32k.silent-messages` at lag 4 on the upstream v1.4.0 corpus, `data.o200k.32k.silent-front` at lag 4 on
-v1.5.0, and `cjk.glm.32k.silent-messages` at lag 4 on v1.4.0 and on the held-out v1.6.0 corpus, and lag 5 on
-v1.5.0 and v1.5.1.
-When the engine counts a model with a tokenizer near the provider's but not the same (E2's near-mismatch mode: Qwen
-3's for a Qwen 3.8 provider), a server's drop of old messages can read as weak evidence that no second drop pairs
-with until much later: `data.qwen38.1m.silent-messages` detects at lag 5 on v1.5.1. These are known limits until
-0.10.0.
 
 ## Silent truncation on custom proxies or models that drop earlier reasoning
 

@@ -47,7 +47,7 @@ const NUMBERS: Array<[keyof EngineOptions, number, number]> = [
 ];
 const BOOLEANS: Array<keyof EngineOptions> = ["calibrate", "notice", "noticeRepeats"];
 const PIN_SOURCES: PinSource[] = ["interactive", "rpc", "extension"];
-/** Retired PENpi settings: no longer read. */
+/** Retired PENpi settings: no longer read, with the reason shown when still present in settings.json. */
 export const RETIRED_SETTINGS = [
 	"contextFloor",
 	"contextCeiling",
@@ -55,6 +55,15 @@ export const RETIRED_SETTINGS = [
 	"tokenizer",
 	"countApi",
 ] as const;
+const RETIRED_REASONS: Record<(typeof RETIRED_SETTINGS)[number], string> = {
+	contextFloor: "PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md)",
+	contextCeiling: "PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md)",
+	emergencyCompactionRuns: "PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md)",
+	tokenizer:
+		"PENpi 0.10.0 unified token counting on the built-in local o200k_base BPE counter (see docs/adr/0037-single-bpe-and-engine-simplification.md)",
+	countApi:
+		"PENpi 0.10.0 removed provider token-count API calls in favor of local o200k_base BPE counting (see docs/adr/0037-single-bpe-and-engine-simplification.md)",
+};
 /**
  * The `penpi` block's settings that are PENpi's own, not the engine's (config.ts, PenpiSettings). With the engine's
  * names they are every key the block may hold; any other key is reported, with the closest known name.
@@ -298,9 +307,7 @@ export function engineOptionsFromSettings(
 		warn(`ignoring ${label("production")}: set PENPI_PRODUCTION=1 to refuse fault injection`);
 	for (const name of RETIRED_SETTINGS) {
 		if (s[name] !== undefined)
-			warn(
-				`${label(name)} is no longer used: PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md); remove it from settings.json`,
-			);
+			warn(`${label(name)} is no longer used: ${RETIRED_REASONS[name]}; remove it from settings.json`);
 	}
 	// values valid alone can still contradict each other (the second reviewer: lowWater 0.9 with highWater
 	// 0.5 gave 86 cuts instead of 8). An inconsistent pair falls back to the defaults, both values.

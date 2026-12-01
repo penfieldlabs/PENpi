@@ -86,10 +86,10 @@ export type { EngineState } from "./state.ts";
  *      in a custom entry, from an incremental index of the window (H7); system messages before the cut
  *      fold into a fixed checkpoint, later ones stay in place. Mode "a" is the only mode, and there is
  *      no notice cache surgery.
- *   E3 calibration from the request actually sent, per model (H2), relative to a character-class
- *      density estimator fitted on o200k_base and GLM tokenizers (H1, H6), with a ratio floor. A
- *      silent-truncation detector that needs no plateau: requests that only grew must report about what
- *      was appended; samples that do not are quarantined (they never move the ratio) and are evidence.
+ *   E3 calibration from the request actually sent, per model (H2), relative to a cached local
+ *      o200k_base BPE estimator (ADR 0037), with a ratio floor. A silent-truncation detector that needs
+ *      no plateau: requests that only grew must report about what was appended; samples that do not are
+ *      quarantined (they never move the ratio) and are evidence.
  *   E4 per-unit caps sized in estimated real tokens and frozen at first decision (H6), images included;
  *      everything stays recallable with `context_recall`.
  *   E5 overflow recovery at agent_before_settle; learned windows carry evidence and are re-probed (H3).
