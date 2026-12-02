@@ -32,10 +32,8 @@ case "$(basename "${SHELL:-/bin/bash}")" in
 esac
 if [ "$PROFILE_KIND" = fish ]; then
   ENV_L1='set -gx PATH $HOME/.local/bin $PATH'
-  ENV_L2='if set -q PI_CODING_AGENT_DIR; set -gx PENPI_MCP_CONFIG_PATH "$PI_CODING_AGENT_DIR/mcp.json"; else; set -gx PENPI_MCP_CONFIG_PATH "$HOME/.pi/agent/mcp.json"; end'
 else
   ENV_L1='export PATH="$HOME/.local/bin:$PATH"'
-  ENV_L2='export PENPI_MCP_CONFIG_PATH="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"'
 fi
 
 # Validate the managed shell block before ANY install/uninstall mutation. A partial,
@@ -115,11 +113,12 @@ install)
   # Search is optional and user-selected. The installer never touches user-managed
   # MCP servers. PENpi writes only its `penfield` entry here at runtime.
 
-  # PATH + the mcp-config override, in the detected shell's rc (idempotent).
+  # PATH in the detected shell's rc (idempotent). PENpi resolves mcp.json dynamically from
+  # getAgentDir() (honoring per-command PI_CODING_AGENT_DIR and explicit PENPI_MCP_CONFIG_PATH).
   if ! grep -qF "$BEGIN" "$PROFILE" 2>/dev/null; then
     mkdir -p "$(dirname "$PROFILE")"
     ensure_trailing_newline "$PROFILE"
-    { echo "$BEGIN"; printf '%s\n' "$ENV_L1"; printf '%s\n' "$ENV_L2"; echo "$END"; } >>"$PROFILE"
+    { echo "$BEGIN"; printf '%s\n' "$ENV_L1"; echo "$END"; } >>"$PROFILE"
   fi
   echo "✅ PENpi installed globally. Activate this shell:  source \"$PROFILE\""
   echo "   Then from any dir:  pi --provider zai --model glm-5.2"
@@ -157,7 +156,7 @@ if(names.length)console.log(`optional MCP server(s): ${names.join(", ")}`);else 
 NODE
 )"
   echo "web search: $search_state"
-  grep -qF "$BEGIN" "$PROFILE" 2>/dev/null && echo "rc:        PATH + PENPI_MCP_CONFIG_PATH ✓" || echo "rc:        not set"
+  grep -qF "$BEGIN" "$PROFILE" 2>/dev/null && echo "rc:        PATH ✓" || echo "rc:        not set"
   ;;
 
 *) echo "usage: penpi-global.sh [install|uninstall|status]"; exit 1;;

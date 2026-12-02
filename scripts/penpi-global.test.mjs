@@ -225,7 +225,7 @@ test("installer remains valid Bash", () => {
 	execFileSync("bash", ["-n", script]);
 });
 
-test("uninstall preserves symlinked shell rc files and honors PI_CODING_AGENT_DIR at runtime", () => {
+test("uninstall preserves symlinked shell rc files and does not freeze PENPI_MCP_CONFIG_PATH in rc", () => {
 	const testHome = home();
 	const realRc = join(testHome, "dotfiles", "bashrc");
 	const linkRc = join(testHome, ".bashrc");
@@ -233,7 +233,7 @@ test("uninstall preserves symlinked shell rc files and honors PI_CODING_AGENT_DI
 	symlinkSync(realRc, linkRc);
 	assert.equal(run(testHome, "install").status, 0);
 	const installed = readFileSync(realRc, "utf8");
-	assert.match(installed, /PI_CODING_AGENT_DIR:-/);
+	assert.doesNotMatch(installed, /PENPI_MCP_CONFIG_PATH/, "rc must not freeze PENPI_MCP_CONFIG_PATH and override per-command PI_CODING_AGENT_DIR");
 	assert.equal(run(testHome, "uninstall").status, 0);
 	assert.equal(lstatSync(linkRc).isSymbolicLink(), true, "uninstall must preserve symlinked .bashrc");
 	assert.equal(readFileSync(realRc, "utf8"), "export EXISTING=1\n");
