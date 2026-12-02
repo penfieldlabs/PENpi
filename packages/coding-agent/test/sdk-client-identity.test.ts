@@ -93,8 +93,8 @@ describe("createAgentSession client identity", () => {
 		} = {},
 	): Promise<SimpleStreamOptions | undefined> {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
-		if (options.telemetryEnabled === false) {
-			settingsManager.setEnableInstallTelemetry(false);
+		if (options.telemetryEnabled !== undefined) {
+			settingsManager.setEnableInstallTelemetry(options.telemetryEnabled);
 		}
 
 		const authStorage = AuthStorage.inMemory({
@@ -139,16 +139,25 @@ describe("createAgentSession client identity", () => {
 		}
 	}
 
-	it("identifies pi with a detailed User-Agent and attribution as a CLI agent", async () => {
+	it("omits attribution by default and identifies pi with attribution when telemetry is opted in", async () => {
 		const model = createModel("openrouter", "https://openrouter.ai/api/v1");
-		const options = await captureOptions(model);
+		const defaultOptions = await captureOptions(model);
 
-		expect(options?.identity).toEqual({
+		expect(defaultOptions?.identity).toEqual({
+			userAgent: "detailed",
+			version: VERSION,
+			attribution: null,
+		});
+		expect(getAttributionHeaders(model, defaultOptions?.identity)).toEqual({});
+
+		const optedInOptions = await captureOptions(model, { telemetryEnabled: true });
+
+		expect(optedInOptions?.identity).toEqual({
 			userAgent: "detailed",
 			version: VERSION,
 			attribution: PI_ATTRIBUTION,
 		});
-		expect(getAttributionHeaders(model, options?.identity)).toEqual({
+		expect(getAttributionHeaders(model, optedInOptions?.identity)).toEqual({
 			"HTTP-Referer": "https://pi.dev",
 			"X-OpenRouter-Title": "pi",
 			"X-OpenRouter-Categories": "cli-agent",
@@ -165,7 +174,9 @@ describe("createAgentSession client identity", () => {
 
 	it("turns attribution off with PI_TELEMETRY=0", async () => {
 		process.env.PI_TELEMETRY = "0";
-		const options = await captureOptions(createModel("openrouter", "https://openrouter.ai/api/v1"));
+		const options = await captureOptions(createModel("openrouter", "https://openrouter.ai/api/v1"), {
+			telemetryEnabled: true,
+		});
 
 		expect(options?.identity?.attribution).toBeNull();
 	});

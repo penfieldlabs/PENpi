@@ -26,21 +26,6 @@ const PIN = parseCorpusPin(
 	readFileSync(fileURLToPath(new URL("../../../../../docs/UPSTREAM_PATCHES.txt", import.meta.url)), "utf8"),
 )!.rev;
 const OTHER = "f9a26365568127461c47a07a37dcb42c140a3ac5";
-/** The upstream v1.4.0 corpus, the second one the repository's entries were measured on. */
-const V140 = "4a080252f06caf63a525d7873c5d94d3c23887e0";
-/** The upstream v1.6.0 corpus, held out from tuning; one exact-path entry was measured on it. */
-const V160 = "faac585884ae2c013a6b1400f3e9e77f10b34bac";
-/** The exact path's entries: the runs, on the corpus each was measured on, and the lag measured. */
-const EXACT_ENTRIES: Array<[string, string, number]> = [
-	["research.o200k.32k.silent-front", V140, 4],
-	["data.glm.32k.silent-messages", V140, 4],
-	["data.o200k.32k.silent-front", OTHER, 4],
-	["cjk.glm.32k.silent-messages", V140, 4],
-	["cjk.glm.32k.silent-messages", OTHER, 5],
-	["cjk.glm.32k.silent-messages", PIN, 5],
-	["cjk.glm.32k.silent-messages", V160, 4],
-	["data.qwen38.1m.silent-messages", PIN, 5],
-];
 const summarize = fileURLToPath(new URL("./summarize.mjs", import.meta.url));
 const version = penpiVersion();
 /** A version after the current one, so the "known" cases do not depend on the repository's version. */
@@ -134,69 +119,13 @@ function summary(runs: ReturnType<typeof run>[], entries: unknown, expectRuns = 
 }
 
 describe("E2 known failures", () => {
-	it("the repository's entries are valid", () => {
-		expect(validateKnownFailures(loadKnownFailures())).toEqual([]);
-	});
-
-	it("the repository's entries: the fallback path's limit on two corpora, valid, KNOWN at 0.9.0 and EXPIRED at 0.10.0", () => {
-		// data.o200k.1m.silent-messages fails C6 alone at lag 4 on the fallback path, on the upstream v1.5.1 corpus
-		// (dd30101cf, the e2-corpus: pin) and on v1.4.0 (4a080252f): a known limit for 0.9.0 by decision (ADR 0035).
-		// The exact path detects the same run at lag 3, and has no entry.
+	it("the repository's entries are valid and match the 0.10.0 measured limits", () => {
 		const entries = loadKnownFailures();
-		expect(entries.map((e) => [e.run, e.path, e.criterion, e.maxLag, e.corpus, e.until])).toEqual([
-			["data.o200k.1m.silent-messages", "fallback", "C6 detection-lag", 4, PIN, "0.10.0"],
-			["data.o200k.1m.silent-messages", "fallback", "C6 detection-lag", 4, V140, "0.10.0"],
-			...EXACT_ENTRIES.map(([id, corpus, lag]) => [id, "exact", "C6 detection-lag", lag, corpus, "0.10.0"]),
+		expect(validateKnownFailures(entries)).toEqual([]);
+		expect(entries.map((e) => [e.run, e.criterion, e.maxLag, e.until])).toEqual([
+			["coding.o200k.32k.silent-messages", "C6 detection-lag", 4, "0.11.0"],
+			["data.o200k.1m.silent-messages", "C6 detection-lag", 4, "0.11.0"],
 		]);
-		for (const e of entries) expect(validateKnownFailures([e])).toEqual([]);
-		for (const corpus of [PIN, V140]) {
-			const r = run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 4, corpus });
-			expect(knownFailure(r, entries, "0.9.0")?.status).toBe("known");
-			expect(knownFailure(r, entries, "0.10.0")?.status).toBe("expired");
-			expect(
-				knownFailure(run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 5, corpus }), entries, "0.9.0"),
-			).toBeNull();
-			const exact = run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 4, corpus, path: "exact" });
-			expect(knownFailure(exact, entries, "0.9.0")).toBeNull();
-		}
-		expect(
-			knownFailure(
-				run("data.o200k.1m.silent-messages", { failing: ["C6"], lag: 4, corpus: OTHER }),
-				entries,
-				"0.9.0",
-			),
-		).toBeNull();
-	});
-
-	it("the repository's entries on the exact path: each at its measured lag only, KNOWN at 0.9.0 and EXPIRED at 0.10.0", () => {
-		// A cut small enough to sit inside exact growth's drift share reads as clean: it sets the largest usage a later
-		// repeat is measured against (research), or clears earlier evidence (data.glm, cjk.glm). In data.o200k a cut
-		// request the absolute bound read as evidence sets that maximum. With a
-		// tokenizer near the provider's (data.qwen38), a drop reads as weak evidence a late drop pairs with. These runs
-		// detect at lag 4 or 5 on the exact path (known limits for 0.9.0).
-		const entries = loadKnownFailures();
-		// A corpus no entry was measured on.
-		const unmeasured = "e".repeat(40);
-		for (const [id, corpus, lag] of EXACT_ENTRIES) {
-			const r = run(id, { failing: ["C6"], lag, corpus, path: "exact" });
-			expect(knownFailure(r, entries, "0.9.0")?.status).toBe("known");
-			expect(knownFailure(r, entries, "0.10.0")?.status).toBe("expired");
-			expect(
-				knownFailure(run(id, { failing: ["C6"], lag: lag + 1, corpus, path: "exact" }), entries, "0.9.0"),
-			).toBeNull();
-			expect(knownFailure(run(id, { failing: ["C6"], lag, corpus }), entries, "0.9.0")).toBeNull();
-			expect(
-				knownFailure(run(id, { failing: ["C6"], lag, corpus: unmeasured, path: "exact" }), entries, "0.9.0"),
-			).toBeNull();
-		}
-		// cjk.glm.32k.silent-messages is covered at lag 4 only on v1.4.0 and v1.6.0, where it was measured at lag 4.
-		expect(
-			knownFailure(
-				run("cjk.glm.32k.silent-messages", { failing: ["C6"], lag: 5, corpus: V140, path: "exact" }),
-				entries,
-				"0.9.0",
-			),
-		).toBeNull();
 	});
 
 	it("a run's path: a count API run the estimate's growth rule judged in part reads fallback; a tokenizer's exact run never does", () => {

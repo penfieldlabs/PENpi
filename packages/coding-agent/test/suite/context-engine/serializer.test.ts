@@ -13,7 +13,10 @@
 import type { AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
 import { streamSimple as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as bedrockStream } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
+import { streamSimple as googleStream } from "@earendil-works/pi-ai/api/google-generative-ai";
+import { streamSimple as mistralStream } from "@earendil-works/pi-ai/api/mistral-conversations";
 import { streamSimple as openaiStream } from "@earendil-works/pi-ai/api/openai-completions";
+import { streamSimple as openaiResponsesStream } from "@earendil-works/pi-ai/api/openai-responses";
 import { describe, expect, it } from "vitest";
 import {
 	messageTokens,
@@ -23,7 +26,13 @@ import {
 } from "../../../../../.pi/extensions/penpi/engine/index.ts";
 import { report } from "./helpers.ts";
 
-type Api = "openai-completions" | "anthropic-messages" | "bedrock-converse-stream";
+type Api =
+	| "openai-completions"
+	| "openai-responses"
+	| "anthropic-messages"
+	| "bedrock-converse-stream"
+	| "google-generative-ai"
+	| "mistral-conversations";
 
 const MODELS: Record<string, Model<Api>> = {
 	openai: {
@@ -75,12 +84,51 @@ const MODELS: Record<string, Model<Api>> = {
 		contextWindow: 200_000,
 		maxTokens: 64_000,
 	} as Model<Api>,
+	openaiResponses: {
+		id: "gpt-5.4",
+		name: "GPT Responses",
+		api: "openai-responses",
+		provider: "openai",
+		baseUrl: "https://api.openai.com/v1",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 64_000,
+	} as Model<Api>,
+	google: {
+		id: "gemini-3-pro",
+		name: "Gemini",
+		api: "google-generative-ai",
+		provider: "google",
+		baseUrl: "https://generativelanguage.googleapis.com",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 64_000,
+	} as Model<Api>,
+	mistral: {
+		id: "mistral-large-latest",
+		name: "Mistral",
+		api: "mistral-conversations",
+		provider: "mistral",
+		baseUrl: "https://api.mistral.ai/v1",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 64_000,
+	} as Model<Api>,
 };
 
 const STREAMS = {
 	"openai-completions": openaiStream,
+	"openai-responses": openaiResponsesStream,
 	"anthropic-messages": anthropicStream,
 	"bedrock-converse-stream": bedrockStream,
+	"google-generative-ai": googleStream,
+	"mistral-conversations": mistralStream,
 };
 
 function targetOf(model: Model<Api>): SerializeTarget {
@@ -99,6 +147,14 @@ function signatureFor(model: Model<Api>, n: number): string {
 		return n % 2 === 0
 			? JSON.stringify([{ type: "reasoning.text", text: `RSN-${n} reasoning`, format: "unknown", index: 0 }])
 			: "reasoning_content";
+	if (model.api === "openai-responses")
+		return JSON.stringify({
+			id: `rs_${n}`,
+			type: "reasoning",
+			summary: [{ type: "summary_text", text: `RSN-${n} summary` }],
+			encrypted_content: `ENC-${n}-${"A".repeat(80)}`,
+		});
+	if (model.api === "google-generative-ai") return Buffer.from(`google-sig-${n}-${"A".repeat(40)}`).toString("base64");
 	return `sig-${n}-${"A".repeat(40)}`;
 }
 
@@ -258,7 +314,13 @@ const CASES: Case[] = [
 		signatureOnly: true,
 		message: (m, n) =>
 			assistant(m, [
-				{ type: "thinking", thinking: "", redacted: true, thinkingSignature: `UlNOLSR7bn0t${"QUFB".repeat(30)}` },
+				{
+					type: "thinking",
+					thinking: "",
+					redacted: true,
+					thinkingSignature:
+						m.api === "openai-responses" ? signatureFor(m, n) : `UlNOLSR7bn0t${"QUFB".repeat(30)}`,
+				},
 				{ type: "text", text: `TXT-${n} answer` },
 			]),
 	},
@@ -314,7 +376,13 @@ describe("the serializer estimate matches Pi's real converters", () => {
 				// The r5 estimate (messageTokens) bounds it, except where Pi sends more than the blocks' text: reasoning
 				// carried only by a signature, and requiresThinkingAsText, which sends the thinking as text and its
 				// reasoning_details as well.
-				if (sent && !CASES[i].signatureOnly && !targetOf(model).thinkingAsText)
+				if (
+					sent &&
+					!CASES[i].signatureOnly &&
+					!targetOf(model).thinkingAsText &&
+					model.api !== "google-generative-ai" &&
+					model.api !== "openai-responses"
+				)
 					expect(parts.tokens).toBeLessThanOrEqual(messageTokens(message as never));
 				// A signature the converter sends bounds the estimate from below: what the signature adds to the
 				// estimate (the message against the same message without its reasoning) is at least one token per 8
@@ -340,7 +408,7 @@ describe("the serializer estimate matches Pi's real converters", () => {
 	}
 
 	it("B2: 3,000 tokens of reasoning plus 200 of text: the budget counts both, the detector's part leaves the reasoning out", () => {
-		const reasoning = "We count every event type in the file by hand, line by line, keeping a tally. ".repeat(200);
+		const reasoning = "We count every event type in the file by hand, line by line, keeping a tally. ".repeat(160);
 		const text = "The most common event type is order.shipped (412), then order.created (380). ".repeat(12);
 		expect(textTokens(reasoning)).toBeGreaterThan(2_500);
 		expect(textTokens(reasoning)).toBeLessThan(3_600);
@@ -358,11 +426,15 @@ describe("the serializer estimate matches Pi's real converters", () => {
 			expect(parts.reasoning).toBe(textTokens(reasoning));
 			expect(parts.tokens - parts.reasoning).toBe(4 + textTokens(text));
 		}
-		// Unmodelled APIs count everything (r5), and the detector still leaves the reasoning out.
-		const faux = assistant(MODELS.openai, [
-			{ type: "thinking", thinking: reasoning },
-			{ type: "text", text },
-		]);
+		// Unmodelled APIs still drop aborted/errored turns and cross-model thinking, while keeping same-model thinking.
+		const faux = assistant(
+			MODELS.openai,
+			[
+				{ type: "thinking", thinking: reasoning },
+				{ type: "text", text },
+			],
+			{ api: "faux-api" as never, provider: "faux", model: "x" },
+		);
 		const any = serializedParts(faux as never, {
 			api: "faux-api",
 			provider: "faux",
@@ -371,5 +443,23 @@ describe("the serializer estimate matches Pi's real converters", () => {
 		});
 		expect(any.tokens).toBe(messageTokens(faux as never));
 		expect(any.reasoning).toBe(textTokens(reasoning));
+		const aborted = assistant(MODELS.openaiResponses, [{ type: "text", text }], { stopReason: "aborted" });
+		expect(serializedParts(aborted as never, targetOf(MODELS.openaiResponses))).toEqual({ tokens: 0, reasoning: 0 });
+		expect(
+			serializedParts(aborted as never, { api: "faux-api", provider: "faux", modelId: "x", thinkingAsText: false }),
+		).toEqual({ tokens: 0, reasoning: 0 });
+		// Excluded !!command bashExecution messages are dropped by convertToLlm and cost 0 tokens.
+		expect(
+			serializedParts(
+				{
+					role: "bashExecution",
+					command: "cat huge.log",
+					output: "x".repeat(10_000),
+					excludeFromContext: true,
+					timestamp: 1,
+				} as never,
+				targetOf(MODELS.openaiResponses),
+			),
+		).toEqual({ tokens: 0, reasoning: 0 });
 	});
 });

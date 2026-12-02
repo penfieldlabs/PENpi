@@ -222,7 +222,11 @@ describe("buildAdapterConfig — global-only adapter config (ADR 0026)", () => {
 		tasks: false,
 	};
 	// 0.6.1: a stdio server gets PENFIELD_JWT empty, so it does not inherit the Penfield bearer.
-	const search = { ...PENPI_SERVER_DEFAULTS, command: "ddg", env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "" } };
+	const search = {
+		...PENPI_SERVER_DEFAULTS,
+		command: "ddg",
+		env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "", PENPI_PENFIELD_API_KEY_FILE: "" },
+	};
 
 	it("a stdio server's own env is kept, PENpi's credentials blanked unless it names them; other servers are left alone (0.6.1)", () => {
 		const path = tmpPath();
@@ -240,12 +244,12 @@ describe("buildAdapterConfig — global-only adapter config (ADR 0026)", () => {
 		expect(mcpServers.withEnv).toEqual({
 			...PENPI_SERVER_DEFAULTS,
 			command: "tool",
-			env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "", API_KEY: "x" },
+			env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "", PENPI_PENFIELD_API_KEY_FILE: "", API_KEY: "x" },
 		});
 		expect(mcpServers.namesIt).toEqual({
 			...PENPI_SERVER_DEFAULTS,
 			command: "tool",
-			env: { PENFIELD_JWT: "$env:PENFIELD_JWT", PENPI_PENFIELD_API_KEY: "" },
+			env: { PENFIELD_JWT: "$env:PENFIELD_JWT", PENPI_PENFIELD_API_KEY: "", PENPI_PENFIELD_API_KEY_FILE: "" },
 		});
 		expect(mcpServers.http).toEqual({ ...PENPI_SERVER_DEFAULTS, url: "https://mcp.example/" });
 		expect(mcpServers.penfield).toEqual(penfield);

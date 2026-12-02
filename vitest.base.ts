@@ -42,7 +42,12 @@ export const workspaceSourcePaths = {
 	tuiIndex: fileURLToPath(new URL("./packages/tui/src/index.ts", import.meta.url)),
 } as const;
 
+const offlineGuardPath = fileURLToPath(new URL("./scripts/vitest-offline-guard.ts", import.meta.url));
+
 export default defineConfig({
+	test: {
+		setupFiles: [offlineGuardPath],
+	},
 	resolve: {
 		alias: [
 			{ find: /^@earendil-works\/chord$/, replacement: workspaceSourcePaths.chordIndex },

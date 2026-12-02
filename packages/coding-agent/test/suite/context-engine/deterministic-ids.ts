@@ -6,7 +6,12 @@
  */
 import { beforeEach, vi } from "vitest";
 
-const ids = vi.hoisted(() => ({ next: 0 }));
+const KEY = Symbol.for("penpi.test.deterministicIds");
+const ids = vi.hoisted(() => {
+	const g = globalThis as Record<symbol, { next: number }>;
+	g[Symbol.for("penpi.test.deterministicIds")] ??= { next: 0 };
+	return g[Symbol.for("penpi.test.deterministicIds")];
+});
 vi.mock("crypto", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:crypto")>();
 	return {
@@ -16,6 +21,8 @@ vi.mock("crypto", async (importOriginal) => {
 });
 
 export function resetEntryIds(): void {
+	const g = globalThis as Record<symbol, { next: number }>;
+	if (g[KEY]) g[KEY].next = 0;
 	ids.next = 0;
 }
 

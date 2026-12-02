@@ -4,10 +4,35 @@ All notable changes to **PENpi**. Format: [Keep a Changelog](https://keepachange
 PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 `packages/coding-agent/CHANGELOG.md`.)
 
-Figures marked *unpublished* come from PENpi-bench, PENpi's own benchmark. Its code and runs are
-not public yet, so these figures can't be checked from outside.
+Benchmark figures come from [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench), PENpi's
+open-source benchmark (with `0.10.0` study tarballs published alongside the repository). Historical
+entries below marked *unpublished* reflect earlier release gates whose archival tarballs are not
+hosted publicly.
 
-## [Unreleased]
+## [0.10.0] — 2026-12-02
+
+### Changed
+- **Unified single-BPE token accounting & detector simplification (ADR 0037):** replaced both the legacy character-class `DENSITY` / 7-arm `textTokensFloor` / `zlib.deflateRawSync` heuristic stack and `0.9.0`'s HuggingFace tokenizer downloader, 768 MB worker thread, Jinja reasoning-rule table, and shadow HTTP `countapi` stack with a single lazy-loaded, piece- and `WeakMap`-cached heap-accelerated `o200k_base` BPE counter (`js-tiktoken/lite`, pinned) reconciled via learned per-model EMA ratio (`ratioFloor: 0.5`). Removes `@huggingface/tokenizers` from the extension, eliminates runtime HuggingFace downloads and background worker memory overhead, and retires `penpi.tokenizer` / `penpi.countApi` with version-accurate startup warnings (~49k net LOC deleted).
+- **`cacheWarming` defaults to `"off"`** (and `enableInstallTelemetry` defaults to `false`). Idle sessions no longer send unprompted background cache-refresh requests. Users who rely on long pauses between turns and want Pi's idle cache keepalives to avoid cache-TTL misses can opt back in with `"cacheWarming": "idle"` in global `~/.pi/agent/settings.json`.
+- **Fail-closed offline tests & faster local gate:** direct `npx vitest run` invocations strip ambient provider API keys and refuse `~/.pi/agent/auth.json` reads/refreshes unless `PI_LIVE_E2E=1` is set; `test.sh` disables npm update checks and blackholes outbound HTTP(S) proxy traffic to a dead local port. Consolidated fragmented version-prefixed test files, shared tokenizer caches across honest-provider tests, and sped up `npm run test:penpi`.
+
+### Added
+- **`penpi.silentDetection` setting (`"auto" | "off"`):** allows disabling silent-truncation detection for sessions on custom proxies that misreport usage, while keeping ratio calibration active.
+- **`AGENTS.md`:** commits PENpi's repository engineering standards and invariants alongside `AGENTS.pi.md`.
+
+### Fixed
+- **Complete wire-converter modeling (`serializer.ts`):** explicitly models `openai-responses`, `openai-codex-responses`, `azure-openai-responses`, `google-generative-ai`, `google-vertex`, and `mistral-conversations`, and hoists `stopReason === "error" | "aborted"` and cross-model thinking stripping across all APIs.
+- **Complete `bashExecution` (`!command`) contract:** `!command` outputs and oversized commands are unit-capped with exact `formatBashExecution` recall offsets, searchable via `context_search`, and recallable verbatim via `context_recall`, while excluded `!!command` turns cost 0 tokens and stay hidden across `context_search`, `context_recall`, and `search_transcript`. `context_recall` also refuses recalling `context_search`/`context_recall` result entries and guards invalid `limit`/`offset` arguments.
+- **Planner, image eviction & Anthropic thinking clamp:** forced cuts (`recap` / header reformat) preserve the window when below `lowWater`, `evictImages` forwards `opts.defaultImageTokens`, and Anthropic extended-thinking clamping drops `thinking` when clamped `max_tokens <= 1024` instead of emitting invalid `budget_tokens >= max_tokens`.
+- **Penfield refresh & session hygiene:** throttles redundant `agent_end` `awaken`/`reflect` RPCs on zero-delta turns (refreshing on Penfield writes, failure recovery, or cooldown), fails closed on cross-account switches in the token store and clears in-memory `<penpi-memory>` on `/penpi logout`, scrubs `PENPI_PENFIELD_API_KEY_FILE` alongside `PENFIELD_JWT` and `PENPI_PENFIELD_API_KEY` from shell and stdio MCP environments, whitelists conversation entry types in `search_transcript` (removing the `JSON.stringify` fallback and rejecting blank queries), aligns mixed image+text recall offsets in `textOfContent`, preserves symlinked shell rc files and runtime `PI_CODING_AGENT_DIR` in `scripts/penpi-global.sh`, deduplicates multi-session loading via `pi.events`, removes module-global `defaultImageTokens` mutation, and bounds per-request in-memory telemetry arrays.
+- **Security dependency pins:** bumped and pinned `cross-spawn` (`7.1.2`), `minimatch` (`11.0.9`), and `ws` (`8.23.1`) so both `npm audit --omit=dev` and full `npm audit` report 0 vulnerabilities.
+
+### Verified
+- **[PENpi-bench](https://github.com/penfieldlabs/PENpi-bench) `0.10.0` held-out matched-length head-to-head study (`penpi-0100-heldout-matched-20261202`):** `PASS: no sign of harm` on 28 of 30 kept pairs (PENpi `0.10.0` vs. stock Pi `v1.6.0`, fresh pre-registered 30-session seed `penpi-0100-public-heldout`, matched `35.0` vs. `35.0` filler steps, `deepseek/deepseek-v4.1-flash-1017`, Pearl Research `fp4`, declared `200k` window on a `1M`-native model, `engine-only.ts` with Penfield memory disabled):
+  - **Fact recall:** exact **100.0% (280/280)** vs. **75.7% (212/280)** (**+24.3 pts**, session-level paired t `[+20.4, +28.2]`, bootstrap `[+20.7, +27.9]`; gated Newcombe `[+19.4, +29.6]`); normalized **100.0% (280/280)** vs. **80.4% (225/280)** (**+19.6 pts**); without `f09` **100.0% (252/252)** vs. **77.4% (195/252)** (**+22.6 pts** exact / **+19.8 pts** norm); observed file/tool facts `f07`–`f10` **100.0% (112/112)** vs. **40.2% (45/112)**.
+  - **Tasks, compliance & zero summarization:** **100.0% (56/56)** task success and rule compliance (module & checker readings) in both arms; **0** compactions, **0** unmatched summary requests, **0** silent-truncation warnings across all 30 candidate units (`6.3` cuts/unit vs. `2.7` compactions/unit).
+  - **Matched-length cost & wall time:** **+11.3%** billed session cost (`$0.1117` vs. `$0.1003`/unit; `+10.3%` Pi-computed; `+9.3%` per filler step) and **−13.3%** wall time (`446.6 s` vs. `515.4 s`). Full caveats and scrubbed raw tarballs live in [penfieldlabs/PENpi-bench](https://github.com/penfieldlabs/PENpi-bench).
+- **E2 context-engine matrix:** `94/96` pass (2 expected in-band `C6` detection-lag cases documented in `docs/KNOWN_LIMITATIONS.md` and `known-failures.json`).
 
 ## [0.9.0] — 2026-11-29
 

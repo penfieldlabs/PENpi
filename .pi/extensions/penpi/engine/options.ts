@@ -1,7 +1,4 @@
-import { newCountApiStats } from "./countapi.ts";
 import type { FaultConfig, ProviderErrorClass } from "./recovery.ts";
-import type { TokenizerWorker } from "./tokenizers/counter.ts";
-import type { ReasoningRule, TemplateTokens } from "./tokenizers/reasoning.ts";
 
 /** Mode "a" (persistent window) is the only mode. */
 export type EngineMode = "a";
@@ -78,7 +75,7 @@ export interface EngineOptions {
 	 * detector never counts replayed reasoning either way. Whether a provider counts it depends on the model
 	 * and the request options (current Claude models keep and count earlier thinking, older ones strip it), and
 	 * under-counting risks rejections or silent truncation while over-counting only wastes window, so set
-	 * "ignored" only on evidence: a measured calibration ratio pinned at the 0.8 floor with thinking on.
+	 * "ignored" only on evidence: a measured calibration ratio pinned at the 0.5 floor with thinking on.
 	 */
 	replayedReasoning: Record<string, "counted" | "ignored">;
 	/**
@@ -97,6 +94,8 @@ export interface EngineOptions {
 	ratioCeiling: number;
 	/** H1/G2: two reported counts within this fraction are "the same"; also the naming tolerance. */
 	plateauFlatness: number;
+	/** Silent-truncation detection mode: "auto" (default) or "off" (disable for proxies that misreport usage). */
+	silentDetection: "auto" | "off";
 	/**
 	 * Silent truncation: between two consecutive requests whose message list only grew, reported
 	 * usage must grow by at least this fraction of the appended text's expected tokens (images excluded).
@@ -196,46 +195,13 @@ export interface EngineOptions {
 	 * through openai-completions, anthropic-messages or bedrock-converse-stream). Default: the model's API.
 	 */
 	serializeAs?: Record<string, string>;
-	/**
-	 * 0.9.0: where tokenizer files come from (tokenizers/download.ts). "auto" (default) downloads a missing file on
-	 * first use; "local" uses bundled and already-cached files only and makes no request; "estimate" uses none.
-	 * PENPI_TOKENIZER overrides it.
-	 */
-	tokenizer?: "auto" | "local" | "estimate";
-	/** 0.9.0: the tokenizer cache folder (default `<agent dir>/cache/penpi/tokenizers`). Tests use their own. */
-	tokenizerCacheDir?: string;
-	/**
-	 * 0.9.0: the provider count APIs (countapi.ts) on a direct key: Claude's count_tokens and Gemini's countTokens.
-	 * "auto" (default) uses them; "off" keeps every sample on the fallback rules.
-	 */
-	countApi?: "auto" | "off";
-	/** 0.9.0, tests and E2 only (not a setting): by model key, where its count goes, in place of the direct-key check. */
-	countApiTarget?: (modelKey: string) => import("./countapi.ts").CountTarget | undefined;
-	/** 0.9.0, tests and E2 only (not a setting): the count API's fetch, and its time limit (default 2 s). */
-	countApiFetch?: typeof fetch;
-	countApiTimeoutMs?: number;
-	/**
-	 * 0.9.0, tests and E2 only (not a setting): by model key ("provider/id"), the table entry that counts it, whether
-	 * the name is only assumed, and its reasoning rule, in place of the classifier and the pinned rules.
-	 */
-	exactModels?: Record<
-		string,
-		{ entry: string; status?: "exact" | "assumed"; reasoning?: ReasoningRule; templateTokens?: TemplateTokens }
-	>;
-	/**
-	 * 0.9.0, E2 and tests only (not a setting): wait for every count before a request goes out, however long it takes,
-	 * so no request is planned on the estimate for want of time and a run's samples don't depend on the machine's speed.
-	 */
-	countWaitAll?: boolean;
-	/** 0.9.0, tests only (not a setting): starts the tokenizer worker in place of the real one. */
-	tokenizerWorker?: () => TokenizerWorker;
-	/** A telemetry report line, as the engine log writes it ("telemetry {json}"); the counting path's goes here. */
+	/** A telemetry report line, as the engine log writes it ("telemetry {json}"). */
 	report?: (json: string) => void;
-	/** D1: fault injection (tests only), a FaultConfig or a PENPI_FAULTS spec; also read from PENPI_FAULTS. */
+	/** Fault injection (tests only), a FaultConfig or a PENPI_FAULTS spec; also read from PENPI_FAULTS. */
 	faults?: FaultConfig | string | null;
-	/** D1: marks a production deployment (fault injection is refused); also PENPI_PRODUCTION=1. Not a setting. */
+	/** Marks a production deployment (fault injection is refused); also PENPI_PRODUCTION=1. Not a setting. */
 	production?: boolean;
-	/** Environment for PENPI_FAULTS, PENPI_PRODUCTION, PENPI_TOKENIZER and PI_OFFLINE (default process.env). */
+	/** Environment for PENPI_FAULTS and PENPI_PRODUCTION (default process.env). */
 	env?: Record<string, string | undefined>;
 	log?: (line: string) => void;
 	/** Shared across reloads so tests can observe the engine. */
@@ -244,13 +210,6 @@ export interface EngineOptions {
 
 export interface EngineStats {
 	cuts: Array<{ seq: number; mode: string; where: string; omitted: number; before: number; after: number }>;
-	/**
-	 * 0.9.0: exact counts (exact.ts): worker calls and the texts sent in them, requests counted whole (exact samples),
-	 * and requests with a tokenizer ready but a part still uncounted (mixed).
-	 */
-	exact: { calls: number; texts: number; samples: number; mixed: number };
-	/** 0.9.0: the provider count APIs (countapi.ts). */
-	countApi: import("./countapi.ts").CountApiStats;
 	/** Pin on: per cut, the header size planned with (fixedAfter - base) and the header actually rendered. */
 	headerPlans: Array<{ upper: number; planned: number; rendered: number; secondPass: boolean }>;
 	/** Times the rendered header exceeded the upper bound (expected 0). */
@@ -269,7 +228,7 @@ export interface EngineStats {
 	cancelledCompactions: Record<string, number>;
 	calibrationSamples: number[];
 	/** Per request: the budget estimate, the ratio and budget it was planned with, and the detector's appended estimate. */
-	sent: Array<{ estimate: number; ratio: number; budget: number; appended?: number; priced?: number; exact?: number }>;
+	sent: Array<{ estimate: number; ratio: number; budget: number; appended?: number }>;
 	clampedOutput: number;
 	handlerMs: number[];
 	plateaus: Array<{ key: string; window: number }>;
@@ -323,6 +282,8 @@ export interface EngineStats {
 	limitResets: number;
 	/** Per request, the estimated tokens of the pinned user-message block it carried (0: none). */
 	pinTokens: number[];
+	/** Largest pinned user-message block seen in this session (survives ring-buffer trim of pinTokens). */
+	maxPinTokens: number;
 	/** Every pointering decision of a committed pin (cut seq, entry, mode change, reason). */
 	pinDecisions: Array<{ seq: number; id: string; from: string; to: string; why: string }>;
 	/** User messages whose input source was recorded, by source. */
@@ -343,11 +304,18 @@ export interface TruncatedTurn {
 	probe?: boolean;
 }
 
+/** Maximum entries kept in per-request in-memory telemetry ring buffers. */
+export const MAX_STATS_SAMPLES = 500;
+
+/** Append to a bounded in-memory telemetry array, dropping oldest samples past `max`. */
+export function pushBounded<T>(arr: T[], value: T, max = MAX_STATS_SAMPLES): void {
+	arr.push(value);
+	if (arr.length > max) arr.splice(0, arr.length - max);
+}
+
 export function newStats(): EngineStats {
 	return {
 		cuts: [],
-		exact: { calls: 0, texts: 0, samples: 0, mixed: 0 },
-		countApi: newCountApiStats(),
 		headerPlans: [],
 		headerBoundMisses: 0,
 		guardTrims: 0,
@@ -383,6 +351,7 @@ export function newStats(): EngineStats {
 		replayWarnings: [],
 		limitResets: 0,
 		pinTokens: [],
+		maxPinTokens: 0,
 		pinDecisions: [],
 		inputSources: {},
 	};
@@ -402,9 +371,10 @@ export const DEFAULTS: EngineOptions = {
 	windowCeiling: 200_000,
 	commandName: "penpi",
 	calibrate: true,
-	ratioFloor: 0.8,
+	ratioFloor: 0.5,
 	ratioCeiling: 6,
 	plateauFlatness: 0.02,
+	silentDetection: "auto",
 	silentShortfall: 0.25,
 	silentMinGrowth: 256,
 	silentZeroGrowthFloor: 64,

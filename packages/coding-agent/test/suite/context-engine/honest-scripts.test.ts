@@ -19,9 +19,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { textTokensFloor } from "../../../../../.pi/extensions/penpi/engine/estimator.ts";
+import { textTokens } from "../../../../../.pi/extensions/penpi/engine/estimator.ts";
 import { installProviderSim } from "../context-engine-e2/provider-sim.ts";
-import { CountingTokenizer, loadTokenizer, TOKENIZERS } from "../context-engine-e2/tokenizers.ts";
+import { loadTokenizer, sharedCounter, TOKENIZERS } from "../context-engine-e2/tokenizers.ts";
 import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
 import { createContextEngine, newStats } from "./engine.ts";
 import { blobExtension, finalTurn, scriptedModel } from "./helpers.ts";
@@ -113,7 +113,7 @@ async function session(tokenizer: "o200k" | "glm", first: string, second: string
 	// Honest: rejects only above the declared window, never truncates, reports exactly what it counted.
 	const sim = installProviderSim(harness, {
 		tokenizer,
-		counter: new CountingTokenizer(await loadTokenizer(tokenizer)),
+		counter: await sharedCounter(tokenizer),
 		limit: WINDOW,
 		mode: "reject",
 		errorStyle: "anthropic",
@@ -166,13 +166,13 @@ describe("E3.5: an honest provider, a repository explored, documents in other sc
 		});
 	}
 
-	it("prose in each script reads 0.5 or more of the floor in real tokens, with o200k and with GLM", async () => {
+	it("prose in each script reads 0.5 or more of the BPE estimate in real tokens, with o200k and with GLM", async () => {
 		const counters = await Promise.all(TOKENIZERS.map((t) => loadTokenizer(t)));
 		const low: string[] = [];
 		for (const [name, text] of Object.entries(PROSE)) {
-			const floor = textTokensFloor(text);
+			const estimate = textTokens(text);
 			for (const [i, counter] of counters.entries()) {
-				const ratio = counter.count(text) / floor;
+				const ratio = counter.count(text) / estimate;
 				if (ratio < 0.5) low.push(`${name}, ${TOKENIZERS[i]}: ${ratio.toFixed(3)}`);
 			}
 		}

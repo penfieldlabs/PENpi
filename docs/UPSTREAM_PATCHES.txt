@@ -17,7 +17,7 @@ e2-corpus: dd30101cfc5b0609411dd80b6f93adbc14db14cf e917a3cbd38a1bd6ae8bb72a99be
 .github/ISSUE_TEMPLATE/package-report.yml	deleted: upstream package-report template
 .github/workflows/approve-contributor.yml	deleted: upstream contributor gate
 .github/workflows/build-binaries.yml	deleted: PENpi ships source only
-.github/workflows/ci.yml	PENpi CI: offline build, split checks, archive dry run, script modes, patch manifest, context engine tokenizers, the engine suite on stock upstream Pi, the Claude counts on the full sweep, a path filter that runs upstream's suites and the engine-on-upstream job only when they could be affected; no env daemon or MCP conformance job; upstream's released-changelog check (it would compare PENpi's own tags) and its separate chord job (npm test covers chord) left out
+.github/workflows/ci.yml	PENpi CI: offline build, split checks, archive dry run, script modes, patch manifest, context engine tokenizers, the engine suite on stock upstream Pi, a path filter that runs upstream's suites and the engine-on-upstream job only when they could be affected; no env daemon or MCP conformance job; upstream's released-changelog check (it would compare PENpi's own tags) and its separate chord job (npm test covers chord) left out
 .github/workflows/e2-weekly.yml	PENpi: weekly E2 run of the context engine (ADR 0032)
 .github/workflows/env-daemons.yml	deleted: PENpi does not ship the pi-env daemon
 .github/workflows/env.yml	deleted: PENpi does not ship the pi-env daemon
@@ -43,14 +43,12 @@ e2-corpus: dd30101cfc5b0609411dd80b6f93adbc14db14cf e917a3cbd38a1bd6ae8bb72a99be
 .pi/extensions/penpi/config.ts	PENpi extension
 .pi/extensions/penpi/engine-only.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/core.ts	PENpi: context engine (ADR 0032)
-.pi/extensions/penpi/engine/countapi.ts	PENpi: context engine (ADR 0032)
-.pi/extensions/penpi/engine/detector.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/detector.test.ts	PENpi: context engine (ADR 0032)
+.pi/extensions/penpi/engine/detector.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/entry-points.test.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/entry.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/estimator.test.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/estimator.ts	PENpi: context engine (ADR 0032)
-.pi/extensions/penpi/engine/exact.ts	PENpi: context engine tokenizers (0.9.0)
 .pi/extensions/penpi/engine/header.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/index.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/limits.ts	PENpi: context engine (ADR 0032)
@@ -67,18 +65,6 @@ e2-corpus: dd30101cfc5b0609411dd80b6f93adbc14db14cf e917a3cbd38a1bd6ae8bb72a99be
 .pi/extensions/penpi/engine/state.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/telemetry.test.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/telemetry.ts	PENpi: context engine (ADR 0032)
-.pi/extensions/penpi/engine/tokenizer-worker.mjs	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/classify.test.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/classify.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/counter.test.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/counter.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/describe.test.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/describe.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/download.test.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/download.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/reasoning.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/table.test.ts	PENpi: context engine tokenizers (0.9.0)
-.pi/extensions/penpi/engine/tokenizers/table.ts	PENpi: context engine tokenizers (0.9.0)
 .pi/extensions/penpi/engine/tools/doctor.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/tools/notes.ts	PENpi: context engine (ADR 0032)
 .pi/extensions/penpi/engine/tools/recall.ts	PENpi: context engine (ADR 0032)
@@ -153,8 +139,8 @@ docs/adr/0033-marginal-pair.md	PENpi decision record
 docs/adr/0034-names-at-the-ratio-before-doubt.md	PENpi decision record
 docs/adr/0035-exact-repeat-within-the-allowance.md	PENpi decision record
 docs/adr/0036-exact-token-counts.md	PENpi decision record
+docs/adr/0037-single-bpe-and-engine-simplification.md	PENpi ADR 0037: single cached BPE and engine simplification
 docs/adr/README.md	PENpi decision record
-docs/tokenizers.md	PENpi documentation
 package-lock.json	follows package.json (PENpi workspaces and pins; nothing for upstream's apps/); pi-mcp-adapter installed with --legacy-peer-deps (CONTRIBUTING.md); overrides include recheck 4.6.2 (pi-mcp-adapter pins 4.6.0-beta.3) and miniflare's undici 7.30.2
 package.json	PENpi version, workspaces (no apps/*), checks and pins, context engine suite and tokenizer scripts; no npm publishing or model-catalog scripts
 packages/ai/package.json	build uses the committed model-data snapshot (offline)
@@ -202,16 +188,20 @@ packages/ai/src/providers/data/xiaomi-token-plan-sgp.json	committed model-data s
 packages/ai/src/providers/data/xiaomi.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/zai-coding-cn.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/zai.json	committed model-data snapshot (offline builds)
+packages/ai/test/oauth.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json
+packages/ai/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
+packages/chord/package.json	temporary security pin: ws 8.23.1 (GHSA-37g9-w4hg-h9qr) until upstream bumps
 packages/coding-agent/README.md	upstream README plus a PENpi note
-packages/coding-agent/docs/settings.md	documents PENpi's compaction-off default
-packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: minimatch 11.0.3 (GHSA-g3hv-75wg-m249) sits under pi-coding-agent, as in PENpi's root lockfile, where upstream's sits at the root
-packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled defaults to false (settings-defaults.ts)
+packages/coding-agent/docs/settings.md	documents PENpi's compaction-off, cacheWarming-off, and install-telemetry-off defaults
+packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (cross-spawn 7.1.2, minimatch 11.0.9, ws 8.23.1)
+packages/coding-agent/package.json	temporary security pins: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m), minimatch 11.0.9 until upstream bumps
+packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off", enableInstallTelemetry=false (settings-defaults.ts)
 packages/coding-agent/src/cli/args.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/extensions/loader.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/extensions/types.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/http-dispatcher.ts	core patch: a Pool to the proxy, as undici's default, so a CONNECT the proxy holds open no longer blocks other requests (0.6.0)
 packages/coding-agent/src/core/package-manager.ts	core patch: exact pins for managed installs (ADR 0020)
-packages/coding-agent/src/core/settings-defaults.ts	core patch: compaction off by default; the context engine replaces it (ADR 0032)
+packages/coding-agent/src/core/settings-defaults.ts	core patch: compaction off, cacheWarming off, and install telemetry off by default (ADR 0032)
 packages/coding-agent/src/modes/interactive/interactive-mode.ts	core patch: no upstream update banner (ADR 0019)
 packages/coding-agent/src/modes/print-mode.ts	core patch: print every continuation part (ADR 0032)
 packages/coding-agent/src/utils/shell.ts	core patch: strip Penfield credentials from shell commands
@@ -222,7 +212,9 @@ packages/coding-agent/test/penpi-builtin-mcp-disabled.test.ts	PENpi test against
 packages/coding-agent/test/penpi-http-proxy-held-connect.test.ts	PENpi test: a held proxy CONNECT does not block a request to another host
 packages/coding-agent/test/penpi-print-mode-continuation.test.ts	PENpi test against the real session
 packages/coding-agent/test/penpi-shell-env.test.ts	PENpi test against the real session
+packages/coding-agent/test/sdk-client-identity.test.ts	upstream test adapted to PENpi's install-telemetry-off default
 packages/coding-agent/test/settings-manager-compaction.test.ts	upstream test adapted to PENpi's compaction-off default
+packages/coding-agent/test/settings-manager.test.ts	upstream test adapted to PENpi's cacheWarming-off default
 packages/coding-agent/test/suite/agent-session-boundaries.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/suite/agent-session-compaction-model-overrides.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/suite/agent-session-compaction.test.ts	upstream test adapted to PENpi's compaction-off default
@@ -231,14 +223,11 @@ packages/coding-agent/test/suite/context-engine-e2/README.md	PENpi: E2, the cont
 packages/coding-agent/test/suite/context-engine-e2/content.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/corpus-pin.test.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/corpus.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
-packages/coding-agent/test/suite/context-engine-e2/count-profile.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/e2-cjk.e2.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/e2-coding.e2.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/e2-data.e2.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/e2-research.e2.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/engine-under-test.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
-packages/coding-agent/test/suite/context-engine-e2/fetch-cousins.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
-packages/coding-agent/test/suite/context-engine-e2/fetch-templates.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/known-failures.json	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/known-failures.test.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
 packages/coding-agent/test/suite/context-engine-e2/known-failures.ts	PENpi: E2, the context engine against real tokenizers (ADR 0032)
@@ -279,22 +268,7 @@ packages/coding-agent/test/suite/context-engine/b13-quarantine-ratio.test.ts	PEN
 packages/coding-agent/test/suite/context-engine/b14-no-usage-doctor.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/bench.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/calibration.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/claude-counts.test.ts	PENpi: the floor sweep counted with Claude's token counter (ADR 0033)
-packages/coding-agent/test/suite/context-engine/claude-counts.txt	PENpi: the floor sweep counted with Claude's token counter (ADR 0033)
-packages/coding-agent/test/suite/context-engine/claude-real-counts.test.ts	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-counts.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/find.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/git-ls-files.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/grep-exports.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/grep-n.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-js-script.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-json-package.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-json-tsconfig.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-md-adr.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-sh.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-ts-detector.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-ts-estimator.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
-packages/coding-agent/test/suite/context-engine/claude-real-texts/read-yaml-ci.txt	PENpi: real tool outputs counted with Claude's token counter (0.9.0)
+packages/coding-agent/test/suite/context-engine/context-search.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/d1-fault-injection.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/d14-truncated-answers-named.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/d15-reasoning-only-continuation.test.ts	PENpi: context engine behaviour suite (ADR 0032)
@@ -311,16 +285,11 @@ packages/coding-agent/test/suite/context-engine/d6-image-only-current-request.te
 packages/coding-agent/test/suite/context-engine/d7-input-source-pairing.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/d8-pointers-inactive-tools.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/d9-pin-cap-calibrated.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/detector-confirmation.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/detector-regressions.test.ts	PENpi: consolidated context-engine detector regression suite
 packages/coding-agent/test/suite/context-engine/deterministic-ids.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/engine-log.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/engine.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/floor-sweep-cases.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/floor-sweep-claude.md	PENpi: the floor sweep counted with Claude's token counter (ADR 0033)
-packages/coding-agent/test/suite/context-engine/floor-sweep-claude.mjs	PENpi: the floor sweep counted with Claude's token counter (ADR 0033)
-packages/coding-agent/test/suite/context-engine/floor-sweep.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/floor-sweep-texts/README.md.txt	PENpi: the floor sweep's texts from repository files, frozen (ADR 0033)
-packages/coding-agent/test/suite/context-engine/floor-sweep-texts/agent-session.ts.txt	PENpi: the floor sweep's texts from repository files, frozen (ADR 0033)
-packages/coding-agent/test/suite/context-engine/floor-sweep-texts/package-lock.json.txt	PENpi: the floor sweep's texts from repository files, frozen (ADR 0033)
 packages/coding-agent/test/suite/context-engine/g1-error-fixtures.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/g1-output-errors.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/g2-plateau-report.test.ts	PENpi: context engine behaviour suite (ADR 0032)
@@ -335,75 +304,49 @@ packages/coding-agent/test/suite/context-engine/h8-ceiling-table.test.ts	PENpi: 
 packages/coding-agent/test/suite/context-engine/h8-ceiling.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/helpers.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/honest-provider.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/honest-scripts.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/honest-ratio-cap.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/no-count-endpoints.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/prose-scripts.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/honest-scripts.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/length-stop-anomalies.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/length.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/limits.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/long-session.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/notes.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/o200k-fast.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/oversized.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/pin-user-messages.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/detector-confirmation.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/pin-off-equivalence.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/pin-sources.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/rc6-tool-call-repair.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/serializer.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/precut-notice.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/p5-fail-hard.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/penpi-briefing.test.ts	0.5.0 context engine (replaces FIFO; ADR 0032)
 packages/coding-agent/test/suite/context-engine/persistence.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/pin-sources.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/pin-user-messages.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/planner-regressions.test.ts	PENpi: consolidated context-engine planner regression suite
+packages/coding-agent/test/suite/context-engine/precut-notice.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/properties.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/context-search.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/exact-session.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/jinja-lite.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/length-stop-anomalies.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/reasoning-rules.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/silent-detector.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/prose-scripts.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/rc6-tool-call-repair.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/recall-search.test.ts	PENpi: consolidated context-engine recall and search regression suite
 packages/coding-agent/test/suite/context-engine/recovery.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/reference/p2-context-engine.ts	PENpi: earlier engine versions the suite compares against (ADR 0032)
-packages/coding-agent/test/suite/context-engine/reference/r1-context-engine.ts	PENpi: earlier engine versions the suite compares against (ADR 0032)
 packages/coding-agent/test/suite/context-engine/replayed-reasoning.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/samples/ja.txt	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/samples/s01-empty-tool-call.jsonl	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/samples/zh.txt	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/serializer.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/silent-detector.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/system-section-at-cut.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/tokenizers.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/tsconfig.json	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v051-manual-cut-log.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v051-notice-tool-name.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v060-custom-triggered-run.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v060-d24-notice.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v060-error-image-caption.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v060-request-size-413.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v061-align-mismatch-warning.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v061-recall-page.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v061-recall-tool-call.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v080-marginal-pair.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v080-name-rescale.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v080-result-hit-call.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v080-search-offset.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/v090-cached-input.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-count-api-gemini.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-count-api.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-doctor-counting.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-exact-budget.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-exact-detection.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/v090-exact-repeat.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-exact-scripts.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-exact-tool-calls.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/v090-honest-detection.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-reasoning-dropped.test.ts	PENpi: context engine behaviour suite (ADR 0032)
-packages/coding-agent/test/suite/context-engine/v090-recall-hidden.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/vitest.config.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/vitest.fast.config.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/harness.ts	PENpi: an optional fixed working folder, so the context engine's honest test can replay a session
 packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/suite/virtual-models.test.ts	upstream test adapted to PENpi's compaction-off default
+packages/coding-agent/test/utilities.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json or ambient ANTHROPIC_* keys
 packages/coding-agent/vitest.config.ts	the context engine suite runs with its own config (ADR 0032)
+packages/durable/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
 packages/env/vitest.config.ts	skip daemon tests when the pi-env daemon is not built
+packages/mcp/package.json	temporary security pin: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m) until upstream bumps
 scripts/check-extension-graph.mjs	PENpi check: the extension's import graph and its workers (0.9.0, DP1)
 scripts/check-extension-graph.test.mjs	tests a PENpi script
 scripts/check-lockfile-versions.mjs	PENpi version-surface check; fails on a registry pi-ai (pi-mcp-adapter 7.x peer range)
@@ -435,5 +378,9 @@ scripts/run-heavy-local.sh	PENpi: the heavy test runs on a local machine (macOS 
 scripts/run-heavy-local.test.mjs	PENpi: the heavy test runs on a local machine (macOS or Linux), isolated, with one bundle
 scripts/test-live.mjs	PENpi: npm run test:live, the workspace tests with the caller's environment, only with PI_LIVE_E2E=1
 scripts/test-live.test.mjs	tests a PENpi script
+scripts/vitest-offline-guard.test.ts	tests a PENpi script
+scripts/vitest-offline-guard.ts	PENpi: strips ambient provider keys in direct vitest runs unless PI_LIVE_E2E=1
 scripts/zod-override.test.mjs	tests a PENpi dependency override
-test.sh	PENpi: npm test runs it, and it takes npm script names (test:workspaces by default)
+test.sh	PENpi: npm test runs it (isolated home, dead-port outbound proxy, no npm update notifier); takes npm script names (test:workspaces by default)
+vitest.base.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
+vitest.config.ts	PENpi: re-export vitest.base.ts so root `npx vitest run <file>` enforces the offline guard and workspace aliases

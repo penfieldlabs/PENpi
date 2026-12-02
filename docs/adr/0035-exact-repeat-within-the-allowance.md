@@ -1,6 +1,6 @@
 # 35. A repeat of the largest usage counts when the request was expected near it
 
-- Status: Accepted
+- Status: Superseded by ADR-0037
 - Date: 2026-11-25
 
 ## Context

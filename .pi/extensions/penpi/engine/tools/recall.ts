@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { EngineCore } from "../core.ts";
-import { type Block, textOfContent, textTokens } from "../estimator.ts";
+import { type Block, formatBashExecution, textOfContent, textTokens } from "../estimator.ts";
 import { RECALL_TOOL, SEARCH_TOOL } from "../options.ts";
 import { lookupReadable, pairToolResults } from "./search.ts";
 
@@ -24,9 +24,12 @@ export function installRecall(core: EngineCore): void {
 			// What search hides, recall refuses, with the error of a missing entry: the answer doesn't say it exists.
 			if (!entry || !lookupReadable(entry, opts.hiddenCustomTypes))
 				throw new Error(`No readable entry ${params.entry}`);
+			const isBash = entry.type === "message" && (entry.message as { role?: string }).role === "bashExecution";
 			const content =
 				entry.type === "message"
-					? (entry.message as { content?: unknown }).content
+					? isBash
+						? formatBashExecution(entry.message as Parameters<typeof formatBashExecution>[0])
+						: (entry.message as { content?: unknown }).content
 					: entry.type === "custom_message"
 						? entry.content
 						: entry.type === "branch_summary"
@@ -47,16 +50,24 @@ export function installRecall(core: EngineCore): void {
 			const text = textOfContent(content);
 			const limits = core.resolveLimits(ctx);
 			const density = textTokens(text) / Math.max(1, text.length);
-			const page = Math.min(
-				params.limit ?? Number.POSITIVE_INFINITY,
+			const requestedLimit =
+				typeof params.limit === "number" && Number.isFinite(params.limit)
+					? Math.max(1, Math.floor(params.limit))
+					: Number.POSITIVE_INFINITY;
+			const maxPage = Math.max(
+				1,
 				Math.floor((core.maxUnitTokens(limits) * 0.9) / Math.max(density, 0.05) / core.ratioFor(limits.key)),
 			);
-			const offset = Math.max(0, params.offset ?? 0);
+			const page = Math.min(requestedLimit, maxPage);
+			const offset =
+				typeof params.offset === "number" && Number.isFinite(params.offset)
+					? Math.max(0, Math.floor(params.offset))
+					: 0;
 			const slice = text.slice(offset, offset + page);
-			// 0.6.1 (the 0.6.0 gate's candidate s10): a tool call's entry holds only the call, e.g.
+			// a tool call's entry holds only the call, e.g.
 			// `read({"path":...})`, and the model took that for the whole answer. On the entry's last page, each call's
 			// result follows: in full when it fits what is left of the page, else a line naming its entry to recall.
-			// 0.6.1 review: what is left is counted in tokens, each result at its own density (a result can be far denser
+			// what is left is counted in tokens, each result at its own density (a result can be far denser
 			// than its call), and the pointer lines count too; when not even a pointer fits, one line says how many more.
 			const results: string[] = [];
 			const shown: string[] = [];

@@ -5,6 +5,7 @@
  * as no longer used.
  */
 import { DEFAULTS, type EngineOptions, type PinSource, type PinUserMessagesOptions } from "./options.ts";
+import { MODELLED_APIS } from "./serializer.ts";
 
 /** Numeric settings: name, and the open-closed range a value must fall in. */
 const NUMBERS: Array<[keyof EngineOptions, number, number]> = [
@@ -46,11 +47,26 @@ const NUMBERS: Array<[keyof EngineOptions, number, number]> = [
 ];
 const BOOLEANS: Array<keyof EngineOptions> = ["calibrate", "notice", "noticeRepeats"];
 const PIN_SOURCES: PinSource[] = ["interactive", "rpc", "extension"];
-/** PENpi 0.4 FIFO settings: no longer read (0.5.0 replaced FIFO with the context engine). */
-export const RETIRED_SETTINGS = ["contextFloor", "contextCeiling", "emergencyCompactionRuns"] as const;
+/** Retired PENpi settings: no longer read, with the reason shown when still present in settings.json. */
+export const RETIRED_SETTINGS = [
+	"contextFloor",
+	"contextCeiling",
+	"emergencyCompactionRuns",
+	"tokenizer",
+	"countApi",
+] as const;
+const RETIRED_REASONS: Record<(typeof RETIRED_SETTINGS)[number], string> = {
+	contextFloor: "PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md)",
+	contextCeiling: "PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md)",
+	emergencyCompactionRuns: "PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md)",
+	tokenizer:
+		"PENpi 0.10.0 unified token counting on the built-in local o200k_base BPE counter (see docs/adr/0037-single-bpe-and-engine-simplification.md)",
+	countApi:
+		"PENpi 0.10.0 removed provider token-count API calls in favor of local o200k_base BPE counting (see docs/adr/0037-single-bpe-and-engine-simplification.md)",
+};
 /**
  * The `penpi` block's settings that are PENpi's own, not the engine's (config.ts, PenpiSettings). With the engine's
- * names they are every key the block may hold; any other key is reported (0.6.1), with the closest known name.
+ * names they are every key the block may hold; any other key is reported, with the closest known name.
  */
 export const PENPI_OWN_SETTINGS = [
 	"penfield",
@@ -67,13 +83,12 @@ const ENGINE_OTHER_SETTINGS = [
 	"serializeAs",
 	"replayedReasoning",
 	"reasoningOnlyContinuation",
-	"tokenizer",
-	"countApi",
+	"silentDetection",
 	"pinUserMessages",
 	"faults",
 	"production",
 ] as const;
-/** Pairs whose first value must be below the second (0.6.1): each is checked alone, so the pair was not. */
+/** Pairs whose first value must be below the second: each is checked alone, so the pair was not. */
 const ORDERED_PAIRS: Array<[keyof EngineOptions, keyof EngineOptions, string]> = [
 	["lowWater", "highWater", "below"],
 	["ratioFloor", "ratioCeiling", "at most"],
@@ -263,12 +278,7 @@ export function engineOptionsFromSettings(
 		if (v) out[name] = v;
 	}
 	if (s.serializeAs !== undefined) {
-		const v = stringMap(
-			"serializeAs",
-			s.serializeAs,
-			["openai-completions", "anthropic-messages", "bedrock-converse-stream"],
-			warn,
-		);
+		const v = stringMap("serializeAs", s.serializeAs, MODELLED_APIS, warn);
 		if (v) out.serializeAs = v;
 	}
 	if (s.replayedReasoning !== undefined) {
@@ -280,15 +290,10 @@ export function engineOptionsFromSettings(
 		if (v === "answer" || v === "continue") out.reasoningOnlyContinuation = v;
 		else warn(`ignoring ${label("reasoningOnlyContinuation")}=${JSON.stringify(v)}: "answer" or "continue"`);
 	}
-	if (s.tokenizer !== undefined) {
-		const v = s.tokenizer;
-		if (v === "auto" || v === "local" || v === "estimate") out.tokenizer = v;
-		else warn(`ignoring ${label("tokenizer")}=${JSON.stringify(v)}: "auto", "local" or "estimate"`);
-	}
-	if (s.countApi !== undefined) {
-		const v = s.countApi;
-		if (v === "auto" || v === "off") out.countApi = v;
-		else warn(`ignoring ${label("countApi")}=${JSON.stringify(v)}: "auto" or "off"`);
+	if (s.silentDetection !== undefined) {
+		const v = s.silentDetection;
+		if (v === "auto" || v === "off") out.silentDetection = v;
+		else warn(`ignoring ${label("silentDetection")}=${JSON.stringify(v)}: "auto" or "off"`);
 	}
 	if (s.pinUserMessages !== undefined) {
 		const v = pinSettings(s.pinUserMessages, warn);
@@ -302,11 +307,9 @@ export function engineOptionsFromSettings(
 		warn(`ignoring ${label("production")}: set PENPI_PRODUCTION=1 to refuse fault injection`);
 	for (const name of RETIRED_SETTINGS) {
 		if (s[name] !== undefined)
-			warn(
-				`${label(name)} is no longer used: PENpi 0.5.0 replaced FIFO with the context engine (see docs/CONTEXT_ENGINE.md); remove it from settings.json`,
-			);
+			warn(`${label(name)} is no longer used: ${RETIRED_REASONS[name]}; remove it from settings.json`);
 	}
-	// 0.6.1: values valid alone can still contradict each other (the second reviewer: lowWater 0.9 with highWater
+	// values valid alone can still contradict each other (the second reviewer: lowWater 0.9 with highWater
 	// 0.5 gave 86 cuts instead of 8). An inconsistent pair falls back to the defaults, both values.
 	const options = out as Record<string, number | undefined>;
 	for (const [lower, upper, relation] of ORDERED_PAIRS) {
@@ -315,14 +318,14 @@ export function engineOptionsFromSettings(
 		const high = options[upper] ?? (DEFAULTS[upper] as number);
 		const ok = relation === "below" ? low < high : low <= high;
 		if (ok) continue;
-		// 0.6.1 review (N4): the pair falls back, not only the value that was set.
+		// the pair falls back, not only the value that was set.
 		warn(
 			`${label(lower)}=${low} and ${label(upper)}=${high} contradict each other (${lower} must be ${relation} ${upper}): both fall back to the defaults (${DEFAULTS[lower]} and ${DEFAULTS[upper]})`,
 		);
 		delete options[lower];
 		delete options[upper];
 	}
-	// 0.6.1: a misspelled key was ignored without a word.
+	// a misspelled key was ignored without a word.
 	const known = new Set(knownSettings());
 	for (const key of Object.keys(s)) {
 		if (known.has(key)) continue;

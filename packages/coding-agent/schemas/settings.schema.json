@@ -283,7 +283,7 @@
     "enableInstallTelemetry": {
       "type": "boolean",
       "description": "Send an anonymous version and update ping after changelog-detected updates.",
-      "default": true
+      "default": false
     },
     "enableAnalytics": {
       "type": "boolean",
@@ -685,7 +685,7 @@
         }
       ],
       "description": "Cache-warming profile. \"idle\" also warms between agent runs. Global only because each refresh costs money.",
-      "default": "idle"
+      "default": "off"
     },
     "websocketConnectTimeoutMs": {
       "anyOf": [

@@ -254,7 +254,7 @@ test("a worker's packages are an allowed list: the tokenizer libraries, not the 
 			/the worker imports .*; a worker imports only js-tiktoken\/lite/,
 			line,
 		);
-	assert.deepEqual(check({ "engine/worker.mjs": `${WORKER}import { Tokenizer } from "@huggingface/tokenizers";\n` }), []);
+	assert.deepEqual(check({ "engine/worker.mjs": `${WORKER}import { Tiktoken } from "js-tiktoken/lite";\n` }), []);
 	// The main graph keeps the extension's whole list.
 	assert.deepEqual(check({ "index.ts": 'import { complete } from "@earendil-works/pi-ai";\nimport "./engine/tok.ts";\n' }), []);
 });

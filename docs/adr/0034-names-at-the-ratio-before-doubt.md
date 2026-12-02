@@ -1,6 +1,6 @@
 # 34. Truncated answers are named at the ratio from before the first doubtful sample
 
-- Status: Accepted
+- Status: Superseded by ADR-0037
 - Date: 2026-11-10
 
 ## Context

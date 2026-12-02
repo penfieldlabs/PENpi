@@ -49,7 +49,7 @@ interface Rotating {
  */
 type RevokeMode = "ok" | "down" | "slow" | "none" | "untrusted" | "at-down" | "at-slow";
 
-async function startRotating(delayMs = 300, revoke: RevokeMode = "ok"): Promise<Rotating> {
+async function startRotating(delayMs = 100, revoke: RevokeMode = "ok"): Promise<Rotating> {
 	let current = 1;
 	const refreshes: string[] = [];
 	const revoked: Array<{ token: string; hint: string }> = [];
@@ -85,9 +85,9 @@ async function startRotating(delayMs = 300, revoke: RevokeMode = "ok"): Promise<
 			const form = new URLSearchParams(await read(req));
 			if (revoke === "down" || (revoke === "at-down" && form.get("token_type_hint") === "access_token"))
 				return json(503, { error: "temporarily_unavailable" });
-			if (revoke === "slow") await new Promise((r) => setTimeout(r, 10_000));
+			if (revoke === "slow") await new Promise((r) => setTimeout(r, 3_000));
 			if (revoke === "at-slow" && form.get("token_type_hint") === "access_token")
-				await new Promise((r) => setTimeout(r, 8_000));
+				await new Promise((r) => setTimeout(r, 3_000));
 			revoked.push({ token: form.get("token") ?? "", hint: form.get("token_type_hint") ?? "" });
 			if (form.get("token_type_hint") === "refresh_token") dead.add(form.get("token") ?? "");
 			return json(200, {});
@@ -205,13 +205,13 @@ describe("Penfield token refresh across processes (0.6.1)", () => {
 	}, 30_000);
 
 	it("two live sessions across an expiry: the second uses the pair the first stored, with no refresh of its own", async () => {
-		// Valid for 4 s more (beyond the 60 s skew) from "go": both sessions read it at once, then both see it expire,
-		// the first at 6 s and the second at 8.5 s, after the first has stored the new pair.
+		// Valid briefly beyond the 60 s skew from "go": both sessions read it at once, then both see it expire,
+		// the first before the second, after the first has stored the new pair.
 		const env = { STORE: store, PORT: String(fx.port) };
 		const [a, b] = await together(
 			[
-				{ ...env, AT_TIMES: "0,6000" },
-				{ ...env, AT_TIMES: "0,8500" },
+				{ ...env, AT_TIMES: "0,1200" },
+				{ ...env, AT_TIMES: "0,2200" },
 			],
 			() =>
 				writeFileSync(
@@ -219,7 +219,7 @@ describe("Penfield token refresh across processes (0.6.1)", () => {
 					JSON.stringify({
 						clientId: "cid",
 						accessToken: "AT0",
-						expiresAt: Date.now() + SKEW_MS + 4000,
+						expiresAt: Date.now() + SKEW_MS + 600,
 						refreshToken: "RT1",
 					}),
 					{ mode: 0o600 },
@@ -238,8 +238,8 @@ describe("a logout sticks against another running session (0.6.1 review)", () =>
 	beforeEach(async (context) => {
 		dir = mkdtempSync(join(tmpdir(), "penpi-logout-procs-"));
 		store = join(dir, "penfield-tokens-dev.json");
-		// A refresh slow enough for a logout to start during it (a process starts in up to about a second).
-		fx = await startRotating(context.task.name.includes("during") ? 4_000 : 300);
+		// A refresh slow enough for a logout to start during it (children are already booted before go()).
+		fx = await startRotating(context.task.name.includes("during") ? 900 : 100);
 	});
 	afterEach(async () => {
 		await fx.close();
@@ -251,8 +251,8 @@ describe("a logout sticks against another running session (0.6.1 review)", () =>
 		// B reads the store at once, asks again after the logout (its token still valid), and once more after it expired.
 		const [bOut, aOut] = await together(
 			[
-				{ ...env, AT_TIMES: "0,4500,9000" },
-				{ ...env, LOGOUT_AT: "3000" },
+				{ ...env, AT_TIMES: "0,1400,2600" },
+				{ ...env, LOGOUT_AT: "600" },
 			],
 			() =>
 				writeFileSync(
@@ -260,7 +260,7 @@ describe("a logout sticks against another running session (0.6.1 review)", () =>
 					JSON.stringify({
 						clientId: "cid",
 						accessToken: "AT0",
-						expiresAt: Date.now() + SKEW_MS + 6000,
+						expiresAt: Date.now() + SKEW_MS + 1900,
 						refreshToken: "RT1",
 					}),
 					{ mode: 0o600 },
@@ -276,8 +276,7 @@ describe("a logout sticks against another running session (0.6.1 review)", () =>
 
 	it("a logout during another session's refresh: the store stays gone", async () => {
 		const env = { STORE: store, PORT: String(fx.port) };
-		// Both started and ready; B refreshes at once (the fixture answers after 4 s); A logs out once the fixture has B's
-		// request.
+		// Both started and ready; B refreshes at once; A logs out once the fixture has B's request.
 		const b = startChild({ ...env, AT_TIMES: "0" });
 		const a = startChild({ ...env, LOGOUT_AT: "0" });
 		await Promise.all([a.ready, b.ready]);
@@ -293,7 +292,7 @@ describe("a logout sticks against another running session (0.6.1 review)", () =>
 		expect(fx.refreshes).toEqual(["RT1"]);
 		expect(aOut).toEqual([{ loggedOut: true, revocation: "revoked" }]);
 		// Wait for anything still writing, then look.
-		await new Promise((r) => setTimeout(r, 500));
+		await new Promise((r) => setTimeout(r, 150));
 		expect(existsSync(store)).toBe(false);
 		expect(existsSync(`${store}.lock`)).toBe(false);
 	}, 30_000);
@@ -311,7 +310,7 @@ describe("logout revokes the login at Penfield (0.6.1)", () => {
 		while (fixtures.length) await fixtures.pop()?.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
-	const fixture = async (revoke: RevokeMode, delayMs = 300) => {
+	const fixture = async (revoke: RevokeMode, delayMs = 100) => {
 		const fx = await startRotating(delayMs, revoke);
 		fixtures.push(fx);
 		return fx;
@@ -346,10 +345,10 @@ describe("logout revokes the login at Penfield (0.6.1)", () => {
 		const env = { STORE: store, PORT: String(fx.port) };
 		const [bOut, aOut] = await together(
 			[
-				{ ...env, AT_TIMES: "0,6000" },
-				{ ...env, LOGOUT_AT: "2000" },
+				{ ...env, AT_TIMES: "0,1600" },
+				{ ...env, LOGOUT_AT: "500" },
 			],
-			() => seed(Date.now() + SKEW_MS + 3000),
+			() => seed(Date.now() + SKEW_MS + 900),
 		);
 		expect(aOut).toEqual([{ loggedOut: true, revocation: "revoked" }]);
 		expect(bOut).toEqual([{ token: "AT0" }, { error: "Penfield device login required — run /penpi login" }]);
@@ -371,13 +370,13 @@ describe("logout revokes the login at Penfield (0.6.1)", () => {
 	it("the revocation endpoint is slow: the local logout completes within its time limit", async () => {
 		const fx = await fixture("slow");
 		seed(Date.now() + SKEW_MS + 60_000);
-		const child = startChild({ STORE: store, PORT: String(fx.port), LOGOUT_AT: "0", REVOKE_TIMEOUT_MS: "1500" });
+		const child = startChild({ STORE: store, PORT: String(fx.port), LOGOUT_AT: "0", REVOKE_TIMEOUT_MS: "500" });
 		await child.ready;
 		const t0 = Date.now();
 		child.go();
 		const out = await child.done;
 		expect(out).toEqual([{ loggedOut: true, revocation: "unreachable" }]);
-		expect(Date.now() - t0).toBeLessThan(6_000); // the endpoint answers after 10 s
+		expect(Date.now() - t0).toBeLessThan(2_500); // the endpoint answers after 3 s
 		expect(existsSync(store)).toBe(false);
 	}, 30_000);
 
@@ -405,7 +404,7 @@ describe("logout revokes the login at Penfield (0.6.1)", () => {
 	it("0.6.1 review RV3: the limit fires while the access token's revocation hangs, after the refresh token's: revoked", async () => {
 		const fx = await fixture("at-slow");
 		seed(Date.now() + SKEW_MS + 60_000);
-		const out = await runChild({ STORE: store, PORT: String(fx.port), LOGOUT_AT: "0", REVOKE_TIMEOUT_MS: "3000" });
+		const out = await runChild({ STORE: store, PORT: String(fx.port), LOGOUT_AT: "0", REVOKE_TIMEOUT_MS: "700" });
 		expect(out).toEqual([{ loggedOut: true, revocation: "revoked" }]);
 		expect(await refreshAt(fx, "RT1")).toBe(401); // RT1 is dead
 		expect(existsSync(store)).toBe(false);
@@ -415,7 +414,7 @@ describe("logout revokes the login at Penfield (0.6.1)", () => {
 		// A directory at the lock path: neither process gets the lock, so only persist()'s logged-out guard stands
 		// between the refresh's result and the deleted store.
 		mkdirSync(`${store}.lock`);
-		const fx = await fixture("ok", 3_000);
+		const fx = await fixture("ok", 900);
 		const env = { STORE: store, PORT: String(fx.port) };
 		const b = startChild({ ...env, AT_TIMES: "0" });
 		const a = startChild({ ...env, LOGOUT_AT: "0" });

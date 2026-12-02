@@ -57,6 +57,38 @@ describe("searchTranscripts", () => {
 		expect(r.matches.map((m) => m.role)).toEqual(["user"]);
 	});
 
+	it("skips session headers and !!command bashExecution entries marked excludeFromContext", async () => {
+		const dir = fixtureDir({
+			"a.jsonl": [
+				JSON.stringify({ type: "session", version: 3, id: "s1", cwd: "/tmp/SECRET_TOKEN_1", timestamp: 1 }),
+				JSON.stringify({
+					type: "message",
+					message: {
+						role: "bashExecution",
+						command: "echo SECRET_TOKEN_1",
+						output: "SECRET_TOKEN_1",
+						excludeFromContext: true,
+						timestamp: 2,
+					},
+				}),
+				JSON.stringify({
+					type: "message",
+					message: {
+						role: "bashExecution",
+						command: "echo visible SECRET_TOKEN_1",
+						output: "visible SECRET_TOKEN_1",
+						excludeFromContext: false,
+						timestamp: 3,
+					},
+				}),
+			],
+		});
+		const r = await searchTranscripts(dir, "SECRET_TOKEN_1");
+		expect(r.matches).toHaveLength(1);
+		expect(r.matches[0].role).toBe("bashExecution");
+		expect(r.matches[0].snippet).toContain("visible SECRET_TOKEN_1");
+	});
+
 	it("respects limit and flags truncation", async () => {
 		const dir = fixtureDir({ "a.jsonl": Array.from({ length: 5 }, (_, i) => msg("user", `hit ${i} match`)) });
 		const r = await searchTranscripts(dir, "match", { limit: 2 });
@@ -73,5 +105,34 @@ describe("searchTranscripts", () => {
 		const dir = fixtureDir({ "a.jsonl": ["not json", "", msg("user", "valid needle")] });
 		expect((await searchTranscripts(dir, "needle")).matches).toHaveLength(1);
 		expect((await searchTranscripts("/no/such/dir", "x")).matches).toHaveLength(0);
+	});
+
+	it("never leaks compaction systemMessage, private details, or base64 image payloads, and rejects blank queries", async () => {
+		const dir = fixtureDir({
+			"a.jsonl": [
+				JSON.stringify({
+					type: "compaction",
+					summary: "",
+					systemMessage: "<penpi-memory>SECRET_PENFIELD_MEMORY</penpi-memory>",
+					timestamp: 1,
+				}),
+				JSON.stringify({
+					type: "message",
+					message: {
+						role: "user",
+						content: [{ type: "image", data: "BASE64_SECRET_PAYLOAD", mimeType: "image/png" }],
+						details: { privateToken: "PRIVATE_DETAILS_TOKEN" },
+						timestamp: 2,
+					},
+				}),
+				JSON.stringify({ type: "usage", data: "USAGE_SECRET_TOKEN", timestamp: 3 }),
+				msg("user", "normal visible message"),
+			],
+		});
+		expect((await searchTranscripts(dir, "SECRET_PENFIELD_MEMORY")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "BASE64_SECRET_PAYLOAD")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "PRIVATE_DETAILS_TOKEN")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "USAGE_SECRET_TOKEN")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "   ")).matches).toHaveLength(0);
 	});
 });

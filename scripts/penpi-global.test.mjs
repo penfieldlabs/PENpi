@@ -225,6 +225,20 @@ test("installer remains valid Bash", () => {
 	execFileSync("bash", ["-n", script]);
 });
 
+test("uninstall preserves symlinked shell rc files and does not freeze PENPI_MCP_CONFIG_PATH in rc", () => {
+	const testHome = home();
+	const realRc = join(testHome, "dotfiles", "bashrc");
+	const linkRc = join(testHome, ".bashrc");
+	write(realRc, "export EXISTING=1\n");
+	symlinkSync(realRc, linkRc);
+	assert.equal(run(testHome, "install").status, 0);
+	const installed = readFileSync(realRc, "utf8");
+	assert.doesNotMatch(installed, /PENPI_MCP_CONFIG_PATH/, "rc must not freeze PENPI_MCP_CONFIG_PATH and override per-command PI_CODING_AGENT_DIR");
+	assert.equal(run(testHome, "uninstall").status, 0);
+	assert.equal(lstatSync(linkRc).isSymbolicLink(), true, "uninstall must preserve symlinked .bashrc");
+	assert.equal(readFileSync(realRc, "utf8"), "export EXISTING=1\n");
+});
+
 test("the adapter is pinned once, as a PENpi dependency, and never as a stock package", () => {
 	// PENpi embeds the adapter (ADR 0026). Listing the stock package in settings
 	// again would load a second copy that reads project MCP config.

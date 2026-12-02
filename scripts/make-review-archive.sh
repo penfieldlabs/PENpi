@@ -64,6 +64,7 @@ cat > "${manifest_dir}/ARCHIVE_MANIFEST.json" <<MANIFEST
   "contents": "tracked files at the commit above; no .git, no ignored or untracked files"
 }
 MANIFEST
+chmod 644 "${manifest_dir}/ARCHIVE_MANIFEST.json"
 
 # One git archive call, the manifest added with --add-file: git gives every entry,
 # the manifest's too, the commit's time, so the same ref gives a byte-identical

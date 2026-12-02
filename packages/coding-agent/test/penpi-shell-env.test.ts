@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getShellEnv } from "../src/utils/shell.ts";
 
-const CREDENTIALS = ["PENFIELD_JWT", "PENPI_PENFIELD_API_KEY"] as const;
+const CREDENTIALS = ["PENFIELD_JWT", "PENPI_PENFIELD_API_KEY", "PENPI_PENFIELD_API_KEY_FILE"] as const;
 
 describe("getShellEnv strips Penfield credentials", () => {
 	const saved: Record<string, string | undefined> = {};

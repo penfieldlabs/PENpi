@@ -1117,7 +1117,11 @@ describe("embedded adapter (ADR 0026)", () => {
 		expect(installed[0].config).toEqual({
 			mcpServers: {
 				// 0.6.1: a stdio server gets PENpi's Penfield credentials empty.
-				search: { ...PENPI_SERVER_DEFAULTS, command: "ddg", env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "" } },
+				search: {
+					...PENPI_SERVER_DEFAULTS,
+					command: "ddg",
+					env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "", PENPI_PENFIELD_API_KEY_FILE: "" },
+				},
 				penfield: {
 					url: "https://mcp.penfield.app/",
 					auth: "bearer",
@@ -1722,5 +1726,74 @@ describe("memory refresh outcomes (0.5.1)", () => {
 		await t.runEnds();
 		const out = [...t.logLines, ...t.doctor()].join("\n");
 		expect(out).not.toMatch(/BRIEFING|REFLECT/);
+	});
+
+	it("throttles redundant agent_end refreshes on zero-delta turns inside cooldown and refreshes on memory writes", async () => {
+		const awaken = briefings("BRIEFING-1", "BRIEFING-2", "BRIEFING-3");
+		const t = await started({ awaken });
+		// Zero-delta turn with real event.messages skips awaken/reflect inside cooldown.
+		t.handlers.agent_end(
+			{
+				messages: [
+					{ role: "user", content: "read README.md", timestamp: 1 },
+					{ role: "assistant", content: [{ type: "text", text: "Done." }], timestamp: 2 },
+				],
+			},
+			t.ctx,
+		);
+		expect(refreshLines(t.logLines)).toEqual(["memory refresh: skipped (no memory change)"]);
+		expect(awaken).toHaveBeenCalledTimes(1);
+
+		// A turn that writes to Penfield refreshes immediately.
+		t.handlers.agent_end(
+			{
+				messages: [
+					{
+						role: "assistant",
+						content: [{ type: "toolCall", id: "c1", name: "store", arguments: { content: "x" } }],
+						timestamp: 3,
+					},
+				],
+			},
+			t.ctx,
+		);
+		await vi.waitFor(() => expect(refreshLines(t.logLines)).toHaveLength(2));
+		expect(refreshLines(t.logLines)[1]).toBe("memory refresh: changed (applies at the next cut)");
+		expect(awaken).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("concurrent session duplicate-load guard via pi.events", () => {
+	it("deduplicates same-session eventBus copies while allowing two independent AgentSessions concurrently", () => {
+		const makeBus = () => {
+			const listeners = new Map<string, Array<(data: unknown) => void>>();
+			return {
+				emit: (ch: string, data: unknown) => {
+					for (const fn of listeners.get(ch) ?? []) fn(data);
+				},
+				on: (ch: string, fn: (data: unknown) => void) => {
+					const arr = listeners.get(ch) ?? [];
+					arr.push(fn);
+					listeners.set(ch, arr);
+				},
+			};
+		};
+		const busA = makeBus();
+		const busB = makeBus();
+		const s1Copy1 = makeFakePi();
+		const s1Copy2 = makeFakePi();
+		const s2Copy1 = makeFakePi();
+		(s1Copy1.pi as any).events = busA;
+		(s1Copy2.pi as any).events = busA;
+		(s2Copy1.pi as any).events = busB;
+
+		penpi(s1Copy1.pi as any);
+		penpi(s1Copy2.pi as any);
+		// Second session initializes BEFORE session_start fires on session 1.
+		penpi(s2Copy1.pi as any);
+
+		expect(Object.keys(s1Copy1.handlers)).toContain("session_start");
+		expect(Object.keys(s1Copy2.handlers)).toHaveLength(0);
+		expect(Object.keys(s2Copy1.handlers)).toContain("session_start");
 	});
 });

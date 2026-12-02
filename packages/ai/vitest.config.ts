@@ -2,11 +2,13 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 const telemetrySrcIndex = fileURLToPath(new URL("../telemetry/src/index.ts", import.meta.url));
+const offlineGuardPath = fileURLToPath(new URL("../../scripts/vitest-offline-guard.ts", import.meta.url));
 
 export default defineConfig({
 	test: {
 		globals: true,
 		environment: "node",
+		setupFiles: [offlineGuardPath],
 		testTimeout: 30000, // 30 seconds for API calls
 		reporters: process.env.GITHUB_ACTIONS ? ["dot", "github-actions"] : ["dot"],
 		silent: "passed-only",

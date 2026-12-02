@@ -41,9 +41,12 @@ made while porting it.
   entries with some of them, most words first. The pinned notes and the user messages make these lookups rarely needed. Durable
   facts still belong in Penfield (tier 2), and `search_transcript` still searches earlier
   sessions (tier 3).
-- **Estimates calibrated to the provider.** The engine estimates every request from what Pi
-  actually serializes for the model's API. It learns a per-model ratio between that estimate and
-  the provider's reported input tokens.
+- **Single cached BPE accounting calibrated to the provider (ADR 0037).** The engine counts every
+  request from what Pi actually serializes for the model's API using a lazy-loaded, cached local
+  `o200k_base` BPE counter (`js-tiktoken/lite`, exact for OpenAI `o200k_base` models) and learns a
+  per-model EMA ratio (`ratioFloor: 0.5`, `ratioCeiling: 6`) against provider-reported input usage
+  for proprietary tokenizers. No external tokenizer downloads, worker threads, or shadow count-API
+  requests are used.
 - **Limits it learns.** Overflow errors teach the real window. Output-limit errors and repeated
   length stops teach the real output ceiling. A provider that silently drops input, without an
   error, is detected from usage that stops growing. Learned limits carry their evidence, are
@@ -95,12 +98,13 @@ warning, and the default applies (ADR 0030).
 | `maxLengthContinuations` | `3` | continuations per run after a length stop |
 | `pinUserMessages` | on | `null` turns the pin off; an object (`capFraction`, `capMaxTokens`, `protectFirst`, `longMessageChars`, `sources`, `unrecordedSource`, `agentPrefixes`) changes it |
 | `notice` | `false` | `true` adds a request-only notice shortly before a cut, naming what will leave view |
+| `silentDetection` | `"auto"` | `"off"` disables silent-truncation detection for the session while keeping ratio calibration active |
 | `serializeAs` | — | per model or API name: which of Pi's converters its requests go through, for providers registered under their own API name |
 
 A value of the wrong type or out of range is ignored with a warning, as is a pair that contradicts itself (`lowWater` not below `highWater`, `ratioFloor` above `ratioCeiling`: both fall back to their defaults) and a key PENpi does not know (the warning names the closest known one). `engine/options.ts` lists every option with its documentation. The detector's thresholds and the
 retry bounds are settings too, but they are tuning values, not user settings.
 
-PENpi 0.4's FIFO settings (`contextFloor`, `contextCeiling`, `emergencyCompactionRuns`) and their
+Retired settings (`contextFloor`, `contextCeiling`, `emergencyCompactionRuns`, `tokenizer`, `countApi`) and retired
 environment variables (`PENPI_CONTEXT_FLOOR`, `PENPI_CONTEXT_CEILING`,
 `PENPI_EMERGENCY_COMPACTION_RUNS`) are no longer read. PENpi warns at startup when one is set and
 names it.

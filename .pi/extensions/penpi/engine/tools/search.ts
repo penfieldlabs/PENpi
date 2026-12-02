@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EngineCore } from "../core.ts";
-import { type AgentMessage, textOfContent } from "../estimator.ts";
+import { type AgentMessage, formatBashExecution, textOfContent } from "../estimator.ts";
 import { RECALL_TOOL, SEARCH_TOOL } from "../options.ts";
 import { contributesMessages } from "../planner.ts";
 
@@ -32,7 +32,7 @@ function clip(text: string, max: number): string {
 /**
  * Each tool call in a branch paired with its result entry (D16, Later 8, N7): `callOfResult` maps a result entry to
  * its call's label and entry, `resultOfBlock` maps "<call entry>#<block index>" to the result entry. context_search
- * names a call's result; context_recall (0.6.1) returns it with the call.
+ * names a call's result; context_recall returns it with the call.
  */
 /**
  * Whether the lookup tools may show an entry: one that contributes messages, and not one the host never sends. A
@@ -42,7 +42,14 @@ function clip(text: string, max: number): string {
 export function lookupReadable(entry: SessionEntry, hiddenCustomTypes: readonly string[]): boolean {
 	if (!contributesMessages(entry)) return false;
 	if (entry.type === "custom_message") return !hiddenCustomTypes.includes(entry.customType);
-	if (entry.type === "message") return (entry.message as { role?: string }).role !== "system";
+	if (entry.type === "message") {
+		const message = entry.message as { role?: string; toolName?: string; excludeFromContext?: boolean };
+		if (message.role === "system") return false;
+		if (message.role === "bashExecution" && message.excludeFromContext) return false;
+		if (message.role === "toolResult" && (message.toolName === SEARCH_TOOL || message.toolName === RECALL_TOOL))
+			return false;
+		return true;
+	}
 	return true;
 }
 
@@ -156,7 +163,9 @@ export function installSearch(core: EngineCore): void {
 												: "",
 								)
 								.join("\n")
-						: textOfContent(message.content);
+						: message.role === "bashExecution"
+							? formatBashExecution(message as Parameters<typeof formatBashExecution>[0])
+							: textOfContent(message.content);
 				const call = message.role === "toolResult" ? callOfResult.get(entry.id) : undefined;
 				if (call) {
 					label = call.label;
@@ -208,7 +217,7 @@ export function installSearch(core: EngineCore): void {
 				results,
 				found,
 				...(own ? {} : { viaCall: callEntry ?? "" }),
-				// 0.8.0: a result hit names its call (a snippet marked `call: ` already shows it).
+				// a result hit names its call (a snippet marked `call: ` already shows it).
 				...(own && label ? { from: clip(label.replace(/\s+/g, " ").trim(), FROM_MAX) } : {}),
 			});
 		}
@@ -227,7 +236,7 @@ export function installSearch(core: EngineCore): void {
 		const lines: string[] = [];
 		let used = 0;
 		const shown: Hit[] = [];
-		// 0.8.0: `offset` skips that many matches in the same order, so the model can page past the cap.
+		// `offset` skips that many matches in the same order, so the model can page past the cap.
 		for (const hit of matched.slice(offset)) {
 			if (shown.length >= limit) break;
 			const where = hit.inView ? (hit.capped ? "in view, shown capped" : "in view") : "out of view";

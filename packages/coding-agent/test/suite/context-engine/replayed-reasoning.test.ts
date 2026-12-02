@@ -327,11 +327,11 @@ describe("replayedReasoning: counted or ignored, per model", () => {
 		expect(line).toMatch(/no verdict.*; no recommendation/);
 	});
 
-	it("doctor names replayedReasoning when the ratio sits at the 0.8 floor with thinking on", async () => {
+	it("doctor names replayedReasoning when the ratio sits at the 0.5 floor with thinking on", async () => {
 		const h = await setup({});
-		// The provider reports 70% of the estimate (it does not count the replayed reasoning): the ratio clamps
-		// at the 0.8 floor.
-		installProviderSim(h.harness, { scale: 0.7 });
+		// The provider reports 40% of the estimate (it does not count the replayed reasoning): the ratio clamps
+		// at the 0.5 floor.
+		installProviderSim(h.harness, { scale: 0.4 });
 		h.harness.session.setThinkingLevel("high");
 		for (let i = 0; i < 8; i++) {
 			h.model.push(() => thinkingTurn());

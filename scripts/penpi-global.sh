@@ -32,10 +32,8 @@ case "$(basename "${SHELL:-/bin/bash}")" in
 esac
 if [ "$PROFILE_KIND" = fish ]; then
   ENV_L1='set -gx PATH $HOME/.local/bin $PATH'
-  ENV_L2="set -gx PENPI_MCP_CONFIG_PATH \"$MCP\""
 else
   ENV_L1='export PATH="$HOME/.local/bin:$PATH"'
-  ENV_L2="export PENPI_MCP_CONFIG_PATH=\"$MCP\""
 fi
 
 # Validate the managed shell block before ANY install/uninstall mutation. A partial,
@@ -61,11 +59,13 @@ validate_block() {
   }
 }
 
-# Remove our already-validated managed block (portable — no `sed -i`).
+# Remove our already-validated managed block in place (preserves symlinks and permissions).
 remove_block() {
   [ "$(managed_block_state "$1")" = valid ] || return 0
   tmp="$(mktemp)"
-  awk -v b="$BEGIN" -v e="$END" '$0==b{s=1} s==0{print} $0==e{s=0}' "$1" >"$tmp" && mv "$tmp" "$1"
+  awk -v b="$BEGIN" -v e="$END" '$0==b{s=1} s==0{print} $0==e{s=0}' "$1" >"$tmp"
+  cat "$tmp" >"$1"
+  rm -f "$tmp"
 }
 
 # A managed marker must start on its own line. Shell rc files are allowed to end
@@ -113,11 +113,12 @@ install)
   # Search is optional and user-selected. The installer never touches user-managed
   # MCP servers. PENpi writes only its `penfield` entry here at runtime.
 
-  # PATH + the mcp-config override, in the detected shell's rc (idempotent).
+  # PATH in the detected shell's rc (idempotent). PENpi resolves mcp.json dynamically from
+  # getAgentDir() (honoring per-command PI_CODING_AGENT_DIR and explicit PENPI_MCP_CONFIG_PATH).
   if ! grep -qF "$BEGIN" "$PROFILE" 2>/dev/null; then
     mkdir -p "$(dirname "$PROFILE")"
     ensure_trailing_newline "$PROFILE"
-    { echo "$BEGIN"; printf '%s\n' "$ENV_L1"; printf '%s\n' "$ENV_L2"; echo "$END"; } >>"$PROFILE"
+    { echo "$BEGIN"; printf '%s\n' "$ENV_L1"; echo "$END"; } >>"$PROFILE"
   fi
   echo "✅ PENpi installed globally. Activate this shell:  source \"$PROFILE\""
   echo "   Then from any dir:  pi --provider zai --model glm-5.2"
@@ -155,7 +156,7 @@ if(names.length)console.log(`optional MCP server(s): ${names.join(", ")}`);else 
 NODE
 )"
   echo "web search: $search_state"
-  grep -qF "$BEGIN" "$PROFILE" 2>/dev/null && echo "rc:        PATH + PENPI_MCP_CONFIG_PATH ✓" || echo "rc:        not set"
+  grep -qF "$BEGIN" "$PROFILE" 2>/dev/null && echo "rc:        PATH ✓" || echo "rc:        not set"
   ;;
 
 *) echo "usage: penpi-global.sh [install|uninstall|status]"; exit 1;;

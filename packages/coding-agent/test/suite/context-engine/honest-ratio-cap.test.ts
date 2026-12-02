@@ -16,7 +16,6 @@ import { installProviderSim } from "../context-engine-e2/provider-sim.ts";
 import { CountingTokenizer, loadTokenizer, TOKENIZERS } from "../context-engine-e2/tokenizers.ts";
 import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
 import { createContextEngine, newStats } from "./engine.ts";
-import { markerPlaceCases } from "./floor-sweep-cases.ts";
 import { blobExtension, finalTurn, rng, scriptedModel } from "./helpers.ts";
 
 const harnesses: Harness[] = [];
@@ -38,21 +37,26 @@ function sourceMap(seed: number, size: number): string {
 	return `{"version":3,"file":"bundle${seed}.js","sources":[${sources}],"names":["init","state","render","update"],"mappings":"${mappings}"}\n`;
 }
 
-/** The sweep's lowest shapes, at about 16,000 characters each. */
-const LOWEST = [
-	'counter, a space, "-->", 1 to 3 breaks, LF',
-	'counter, a space, "*/", 1 to 3 breaks, LF',
-	'counter, a space, "-->", 1 to 3 breaks, CRLF',
-	'"});", a break, 0 to 40 spaces of indentation, CRLF',
-];
-const cases = markerPlaceCases(16_000);
-const lowest = LOWEST.map((name) => {
-	const c = cases.find((x) => x.name === name);
-	if (!c) throw new Error(`honest-ratio-cap: no sweep case named ${name}`);
-	return c.text();
-});
+/** Marker and bracket lines of about 16,000 characters each. */
+function makeMarkerShape(seed: number, size: number, kind: number): string {
+	const r = rng(seed);
+	const out: string[] = [];
+	let len = 0;
+	for (let i = 0; len < size; i++) {
+		const breaks = 1 + Math.floor(r() * 3);
+		let piece: string;
+		if (kind === 0) piece = `${i} -->${"\n".repeat(breaks)}`;
+		else if (kind === 1) piece = `${i} */${"\n".repeat(breaks)}`;
+		else if (kind === 2) piece = `${i} -->${"\r\n".repeat(breaks)}`;
+		else piece = `});\r\n${" ".repeat(Math.floor(r() * 41))}`;
+		out.push(piece);
+		len += piece.length;
+	}
+	return out.join("").slice(0, size);
+}
+const lowest = [0, 1, 2, 3].map((kind) => makeMarkerShape(400 + kind, 16_000, kind));
 
-async function session(tokenizer: (typeof TOKENIZERS)[number]) {
+async function session(tokenizer: (typeof TOKENIZERS)[number], scale = 1) {
 	const stats = newStats();
 	const lines: string[] = [];
 	const notices: string[] = [];
@@ -71,10 +75,19 @@ async function session(tokenizer: (typeof TOKENIZERS)[number]) {
 	});
 	harnesses.push(harness);
 	await harness.session.bindExtensions({ uiContext: createTestUiContext({ notify: (m) => notices.push(m) }) });
+	const baseTokenizer = await loadTokenizer(tokenizer);
+	const scaled =
+		scale === 1
+			? baseTokenizer
+			: {
+					...baseTokenizer,
+					count: (text: string) =>
+						Math.round(baseTokenizer.count(text) * (text.includes('"mappings"') ? scale : 1)),
+				};
 	// Honest: rejects only above the declared window, never truncates, reports exactly what it counted.
 	const sim = installProviderSim(harness, {
 		tokenizer,
-		counter: new CountingTokenizer(await loadTokenizer(tokenizer)),
+		counter: new CountingTokenizer(scaled),
 		limit: WINDOW,
 		mode: "reject",
 		errorStyle: "anthropic",
@@ -95,17 +108,28 @@ async function session(tokenizer: (typeof TOKENIZERS)[number]) {
 	return { stats, lines, notices, sim };
 }
 
-describe("E3.5: an honest provider, a session ratio of about 3, the sweep's lowest shapes", () => {
+describe("an honest provider, source maps and marker/bracket lines", () => {
 	afterEach(() => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
 	for (const tokenizer of TOKENIZERS) {
-		it(`${tokenizer}: source maps lift the ratio to 2.75 or more, then marker and bracket lines, no detection`, async () => {
+		it(`${tokenizer}: source maps stay well-calibrated under BPE, then marker and bracket lines, no detection`, async () => {
 			const r = await session(tokenizer);
-			// The ratio the first low-shape append was judged with: the source maps lifted it.
 			const ratio = r.stats.sent[MAPS + 1].ratio;
-			expect(ratio).toBeGreaterThan(2.75);
+			// Under o200k_base BPE, source maps no longer distort calibration to ~3x.
+			expect(ratio).toBeGreaterThan(0.8);
+			expect(ratio).toBeLessThan(1.5);
+			expect(r.sim.calls.filter((c) => c.truncated || c.rejected)).toHaveLength(0);
+			expect(r.stats.plateaus, r.lines.filter((l) => l.includes("silent truncation")).join("\n")).toHaveLength(0);
+			expect(r.notices.filter((n) => n.includes("silently truncated"))).toHaveLength(0);
+			expect(r.stats.lastLimits?.window).toBe(WINDOW);
+		});
+
+		it(`${tokenizer}: even when a provider lifts the session ratio above 2.5, marker lines trigger no false detection`, async () => {
+			const r = await session(tokenizer, 3);
+			const ratio = r.stats.sent[MAPS + 1].ratio;
+			expect(ratio).toBeGreaterThan(2.5);
 			expect(r.sim.calls.filter((c) => c.truncated || c.rejected)).toHaveLength(0);
 			expect(r.stats.plateaus, r.lines.filter((l) => l.includes("silent truncation")).join("\n")).toHaveLength(0);
 			expect(r.notices.filter((n) => n.includes("silently truncated"))).toHaveLength(0);

@@ -8,12 +8,13 @@ release and whenever an auth/hook/tool path changes, since they need external se
 ### Release gate — the exact sequence, from a clean checkout
 
 ```bash
-npm ci                 # install from the committed lockfile
-npm run build          # REQUIRED before check/test — see note
-npm run check          # biome lint/format + tsc + supply-chain checks + check:penpi (extension tsc)
-npm test               # all workspace tests, isolated (./test.sh: no keys, a temporary home)
-npm audit --omit=dev   # production advisories — must be clean
-npm audit              # including dev advisories — must be clean
+npm ci                     # install from the committed lockfile
+npm run setup:tokenizers   # once per fresh clone: installs pinned o200k + GLM-5.3-Flash test tokenizers
+npm run build              # REQUIRED before check/test — see note
+npm run check              # biome lint/format + tsc + supply-chain checks + check:penpi (extension tsc)
+npm test                   # all workspace tests, isolated (./test.sh: no keys, a temporary home)
+npm audit --omit=dev       # production advisories — must be clean
+npm audit                  # including dev advisories — must be clean
 npm audit signatures --omit=dev   # registry signatures/attestations — must verify
 ```
 
@@ -55,13 +56,13 @@ back:
 
 ```bash
 scripts/run-heavy-local.sh                       # the full engine suite, the honest test's full run, E2
-scripts/run-heavy-local.sh --parts e2 --e2-modes exact,mismatch --workers 4
+scripts/run-heavy-local.sh --parts e2 --workers 4
 ```
 
 - **Parts:**
   - `engine`: the full engine suite;
-  - `honest`: the honest test's full run in its three profiles, on upstream v1.4.0, v1.5.0 and v1.5.1 (seeds 0-16, 17-33 and 34-49), then the Power bar;
-  - `e2`: the release's E2, each mode on its corpora (`--e2-modes` picks some): `exact` and `fallback-forced` on upstream v1.4.0, v1.5.0 and v1.5.1; `mismatch`, `near-mismatch` and `count-claude` on v1.5.1; `count-gemini` on v1.5.0. E2's README says what each measures.
+  - `honest`: the honest test's full run (`shipped` and `claude` profiles), on upstream v1.4.0, v1.5.0 and v1.5.1 (seeds 0-16, 17-33 and 34-49), then the Power bar;
+  - `e2`: the E2 matrix on upstream v1.4.0, v1.5.0 and v1.5.1 (96 runs each). E2's README says what each measures.
 - **What it needs:** a clean checkout, Node 22, `npm ci`, then `npm run build` (the workspace packages resolve to their built entries), and, for `honest` and the E2 parts, a clone with the full history, which holds the corpora. It refuses to start otherwise and says why.
 - **Isolation:** each part runs as `npm test` does, with `env -i`, an empty temporary home and no keys. The tokenizer setup downloads only from the npm registry and huggingface.co, checked by hash.
 - **Workers:** set from the cores and memory, about 2 GB a worker; `--workers` overrides them.
@@ -93,20 +94,12 @@ match. PENpi releases ship source only — see `.github/workflows/release.yml`.
 ### Developer quick checks
 
 For an edit-test loop, `npm run test:penpi` runs the scripts' tests, the extension's suite
-and the engine suite without its sweeps and honest runs (`vitest.fast.config.ts`), isolated as
-`npm test` is: about 13 minutes on two cores, where `npm test` takes about 76. It leaves out
-upstream's packages, the full sweeps, the honest test's full run and E2. `npm run check` and `npm test` must be green before commit (husky) and
-in CI.
+and the fast context-engine suite (`vitest.fast.config.ts`), isolated and network-blackholed as
+`npm test` is (under 2 minutes on a modern dev machine). It leaves out upstream's packages, the slow multi-seed honest sweeps, and E2. `npm run check` and `npm run test:penpi` run on every PENpi change; full `npm test` runs before merge when `packages/**` or shared config changes and in CI.
 Unit tests use fixtures only — they **never** touch real session logs.
 
-**`npm test` is isolated.** It runs `./test.sh`, which starts the tests with `env -i`, a
-temporary empty home and no API keys, OAuth tokens or cloud credentials. The provider tests
-that need a key or a token skip, and no request can carry one, so `npm test` can't spend
-money. It isn't offline: without keys, npm itself and a few tests still open connections
-(npm's registry, and openrouter.ai from pi-ai's tests), and `npm run setup:tokenizers` fetches
-from the npm registry and huggingface.co. **`npm run test:live`** runs the same tests with your
-environment, so the gated provider tests reach live APIs with your keys and can spend money. It
-refuses to start without `PI_LIVE_E2E=1`. It is the only way to run them.
+**`npm test` and direct `npx vitest run` are fail-closed offline.** `./test.sh` runs with `env -i`, a
+temporary empty home, `NPM_CONFIG_UPDATE_NOTIFIER=false`, dead-port proxy variables (`127.0.0.1:1`), and no API keys, OAuth tokens or cloud credentials. Direct `npx vitest run` invocations also load `scripts/vitest-offline-guard.ts`, stripping ambient provider keys and refusing `~/.pi/agent/auth.json` reads/refreshes unless `PI_LIVE_E2E=1` is explicitly set. **`npm run test:live`** runs the live provider tests with your environment and refuses to start without `PI_LIVE_E2E=1`.
 
 Covered by unit tests: config precedence, the context engine's settings, entry points and
 telemetry, `mcp-config` generation, `TokenManager` (single-flight and device-login guard),

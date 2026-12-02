@@ -29,7 +29,8 @@ import { createCodingTools } from "../src/index.ts";
  * API key for authenticated tests. Tests using this should be wrapped in
  * describe.skipIf(!API_KEY)
  */
-export const API_KEY = process.env.ANTHROPIC_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY;
+export const API_KEY =
+	process.env.PI_LIVE_E2E === "1" ? process.env.ANTHROPIC_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY : undefined;
 
 // ============================================================================
 // OAuth API key resolution from ~/.pi/agent/auth.json
@@ -79,6 +80,7 @@ function saveAuthStorage(storage: AuthStorageData): void {
  *
  */
 export async function resolveApiKey(provider: string): Promise<string | undefined> {
+	if (process.env.PI_LIVE_E2E !== "1") return undefined;
 	const storage = loadAuthStorage();
 	const entry = storage[provider];
 
@@ -107,6 +109,7 @@ export async function resolveApiKey(provider: string): Promise<string | undefine
  * Check if a provider has credentials in ~/.pi/agent/auth.json
  */
 export function hasAuthForProvider(provider: string): boolean {
+	if (process.env.PI_LIVE_E2E !== "1") return false;
 	const storage = loadAuthStorage();
 	return provider in storage;
 }
@@ -119,6 +122,7 @@ export const PI_AGENT_DIR = join(homedir(), ".pi", "agent");
  * Use this for tests that need real OAuth credentials.
  */
 export function getRealAuthStorage(): AuthStorage {
+	if (process.env.PI_LIVE_E2E !== "1") return AuthStorage.inMemory();
 	return AuthStorage.create(AUTH_PATH);
 }
 

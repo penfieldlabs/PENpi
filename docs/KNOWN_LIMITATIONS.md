@@ -37,17 +37,14 @@ until it expires or is used; the logout message says which. Before revoking, log
 the refresh lock if another session holds it, up to 80 seconds by default.
 Uninstalling PENpi does not remove the store; its output says where it is.
 
-A session checks only whether the store exists, not whose login it holds. After `/penpi logout`
-and a `/penpi login` as a different account, a session that was idle through both finds a store
-again and keeps the old account's access token, up to 24 hours, so its memory goes to the old
-account. After logging in as a different account, restart the PENpi sessions that were running.
+After `/penpi logout` and `/penpi login` as a different account, running sessions fail closed on their next request by checking the stored token's account identity (`sub` / `clientId`), clearing in-memory `<penpi-memory>` and refusing cross-account `saveContext` writes; however, any Penfield connection the MCP adapter already has open keeps its existing bearer until it reconnects or its session ends.
 
 ## Penfield credentials and the programs PENpi starts
 
 PENpi publishes the Penfield bearer in its own process environment as `PENFIELD_JWT`, where the
-embedded MCP adapter reads it for the `penfield` entry. Pi's shell strips it, and
-`PENPI_PENFIELD_API_KEY`, from the commands the agent runs. Since 0.6.1 every stdio MCP server in
-the global `mcp.json` gets both empty in its environment; a server whose own `env` names one of
+embedded MCP adapter reads it for the `penfield` entry. Pi's shell strips it, `PENPI_PENFIELD_API_KEY`,
+and `PENPI_PENFIELD_API_KEY_FILE` from the commands the agent runs. Every stdio MCP server in
+the global `mcp.json` gets all three empty in its environment; a server whose own `env` names one of
 them keeps what it names. The variables are set to an empty string, not removed: the MCP
 adapter starts a stdio server with PENpi's whole environment and lays the server's `env` over
 it, and offers no way to remove a variable (its `inheritEnv: false` would also remove `PATH`
@@ -111,95 +108,28 @@ percent of a request is dropped, the reported usage hardly changes, and an hones
 the same. Such a truncation goes unseen until a larger one follows. In E2 one was 374 of 16,441
 tokens (2.3%); on the 0.5.x corpus it made research.glm.32k.silent-messages fail C6 (lag 4). E2
 accepts such misses inside C8's band (0.02 plus the estimate error, at most 5%); outside the band,
-a truncated answer must be named. Since 0.8.0 a truncation that reads marginal (growth below half the
-append) counts when an evidence sample comes within 30 samples (ADR 0033): on the upstream v1.5.0
-corpus (`f9a263655`) that detects research.glm.32k.silent-messages at lag 2 and
-data.o200k.1m.silent-messages at lag 3. Two marginal readings alone never count, since honest
-output such as `git diff --stat` bars can read that low.
-With exact counting, a cut small enough to sit inside exact growth's drift share reads as clean. It can then
-clear earlier evidence, or, when a cut request sets the largest usage the server reports, a later, smaller cut
-request that reports exactly that maximum reads as no evidence. Either way detection can come one or two requests
-late. E2's exact path detects four 32k runs late: `research.o200k.32k.silent-front` and
-`data.glm.32k.silent-messages` at lag 4 on the upstream v1.4.0 corpus, `data.o200k.32k.silent-front` at lag 4 on
-v1.5.0, and `cjk.glm.32k.silent-messages` at lag 4 on v1.4.0 and on the held-out v1.6.0 corpus, and lag 5 on
-v1.5.0 and v1.5.1.
-When the engine counts a model with a tokenizer near the provider's but not the same (E2's near-mismatch mode: Qwen
-3's for a Qwen 3.8 provider), a server's drop of old messages can read as weak evidence that no second drop pairs
-with until much later: `data.qwen38.1m.silent-messages` detects at lag 5 on v1.5.1. These are known limits until
-0.10.0.
+a truncated answer must be named. On the full 96-run E2 matrix under `0.10.0`'s single local `o200k_base`
+BPE detector (ADR 0037) against corpus `dd30101cfc5b`, 94 of 96 runs pass all criteria (0 rejections,
+0 false detections, 0 unnamed answers outside the band) and two `silent-messages` runs
+(`coding.o200k.32k.silent-messages` at call 21 and `data.o200k.1m.silent-messages` at call 49) hit
+`C6 detection-lag: 4` (vs. `<= 3`) because an earlier truncation falls inside C8's band; both are
+recorded in `packages/coding-agent/test/suite/context-engine-e2/known-failures.json` until `0.11.0`.
 
-## A server that drops the oldest messages: a late warning with the estimate
+## Silent truncation on custom proxies or models that drop earlier reasoning
 
-**How the context engine counts a model's tokens** decides how soon it sees a cut request:
-- **exactly, with the model's own tokenizer:** the models `docs/tokenizers.md` lists, once the
-  model's tokenizer file is in the cache. The engine downloads it on first use (`tokenizer`
-  `auto`, the default), or reads one placed there by hand (`tokenizer` `local`);
-- **exactly, with the provider's count service:** Claude on an Anthropic API key and Gemini on a
-  Gemini API key (`countApi` `auto`, the default);
-- **with an estimate:** everything else, among them Claude and Gemini through OpenRouter or a
-  cloud platform, Grok, models with no public tokenizer, and a model whose file isn't in the cache
-  under `tokenizer` `local` or `estimate`. Where it is something you can change or should know
-  (offline, a download that failed, a file that didn't match its hash, a tokenizer that failed),
-  the engine says so once per session and model: "context engine: counting <model> with the
-  estimate (<reason>)". `/penpi doctor` shows the path and its reason for any model.
-
-**The limit:**
-- **Which servers:** some servers cut a request that is too long for them and don't say so. The
-  ones known to do this are local servers, such as llama.cpp or Ollama run with a context size
-  below the model's window.
-- **What the engine does:** it notices such a cut from the usage the server reports, then plans
-  against the smaller window and names the answers produced from cut requests.
-- **What happens with the estimate:** when the server drops the oldest messages of a long session,
-  the warning can come one request later than PENpi's bar. In E2's
-  `data.o200k.1m.silent-messages`, the engine warns after the fourth cut request instead of the
-  third.
-- **With exact counting,** the same case meets the bar.
-- **On Claude's count API, requests over 1 MB are judged on the estimate's rules,** except those near
-  the largest usage the provider has reported: a long session's requests are counted only near that
-  maximum. So in a session of a million tokens this limit applies there too, as E2 shows on
-  `data.o200k.1m.silent-messages`.
-
-**Why an estimate can't see it sooner:**
-- **What the engine compares:** a request's reported usage against what the request added.
-- **What this server does:** it drops old messages once and then keeps the shorter history, so the
-  shortfall shows on that one request only, and it is about half of what was added or less.
-- **The overlap:** honest requests can fall that short of an estimate too, so the engine can't
-  tell the two apart without warning on honest sessions. Exact counting tells them apart.
+**The limit:** the context engine counts requests locally with `o200k_base` BPE reconciled by a
+per-model EMA ratio against provider-reported usage (ADR 0037). A server that silently truncates
+only a small prefix (smaller than the growth-shortfall threshold) or drops earlier turns' reasoning
+at a new user prompt can delay detection or trigger a false detection on custom proxies that
+misreport usage.
 
 **What you can do:**
-- **Let the engine count exactly.** Keep `tokenizer` at `auto`, or place the model's file in the
-  cache (`docs/tokenizers.md` says where and which file).
-- **For Claude and Gemini,** use their own API key rather than a gateway.
-- **On a local server,** tell the engine the server's real context size, with a `limitOverrides`
-  entry for the model (for Ollama, its `num_ctx`). The engine then cuts before the server has to.
-
-**What's being done:**
-- **More models counted exactly:** each release adds models to the tokenizer table.
-- **A signal from the server:** a way for a server to say when it cut a request is being looked into
-  for a later release.
-
-## A reasoning model without a pinned rule, whose server drops earlier reasoning
-
-**The limit:** some servers stop counting a turn's reasoning once a new user message follows it, though Pi sends it
-back. For the families whose chat templates it has read, the context engine judges those requests on what the
-template renders, or, on the estimate, leaves their growth unjudged. For a reasoning model with no pinned rule, the server's count can fall at a new user message by the
-reasoning it dropped, and the estimate's growth check can read that as silent truncation. It is present in 0.8.0 too.
-
-**Who it affects:**
-- **Claude's older thinking models:** Opus before 4.5, Sonnet before 4.6, and Haiku through 4.5. Anthropic's API is
-  documented to strip earlier turns' thinking when a plain user message follows tool use. The newer models keep it.
-- **OpenAI's reasoning models on the Responses API** (GPT-5, the o-series, Codex): not verified.
-
-**What you can do:**
-- **For Claude, use your own Anthropic API key.** The count API then counts each request as Anthropic does, and judges
-  most requests exactly.
-- **After a false detection,** `/penpi reset-limits` clears the window the engine learned from it.
-
-**What's planned:** a rule for these models, with a measurement, for a later release.
-
-**A related limit, for the pinned families on the estimate:** since a new prompt's growth is left unjudged there, a
-server that trims older history only at a new prompt, and is honest inside the tool loop, isn't detected. On the exact
-path it is: exact growth judges those requests.
+- **On a local server,** tell the engine the server's real context size via `limitOverrides` (for
+  Ollama, its `num_ctx`). The engine then cuts before the server has to.
+- **After a false detection,** `/penpi reset-limits` clears the window learned in this session.
+- **On a custom proxy that misreports usage,** set `"silentDetection": "off"` in the `penpi` block
+  of `~/.pi/agent/settings.json` to disable silent-truncation detection while keeping ratio
+  calibration active.
 
 ## Extensions that change messages in Pi's `context` event
 

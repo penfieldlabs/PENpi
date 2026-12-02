@@ -1,0 +1,79 @@
+/**
+ * Vitest setup guard: strips ambient LLM provider, cloud, and Penfield credentials unless
+ * PI_LIVE_E2E=1 is explicitly set. Keeps direct `npx vitest run <file>` invocations zero-cost
+ * and prevents accidental live API calls from ambient shell environments.
+ */
+
+export const LIVE_PROVIDER_ENV_VARS = [
+	"AI_GATEWAY_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_OAUTH_TOKEN",
+	"ANT_LING_API_KEY",
+	"AWS_ACCESS_KEY_ID",
+	"AWS_BEARER_TOKEN_BEDROCK",
+	"AWS_PROFILE",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"AZURE_OPENAI_API_KEY",
+	"BASETEN_API_KEY",
+	"CEREBRAS_API_KEY",
+	"CLOUDFLARE_ACCOUNT_ID",
+	"CLOUDFLARE_API_KEY",
+	"CLOUDFLARE_GATEWAY_ID",
+	"COPILOT_GITHUB_TOKEN",
+	"DASHSCOPE_API_KEY",
+	"DEEPSEEK_API_KEY",
+	"FIREWORKS_API_KEY",
+	"GCLOUD_PROJECT",
+	"GEMINI_API_KEY",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"GOOGLE_API_KEY",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"GOOGLE_CLOUD_API_KEY",
+	"GOOGLE_CLOUD_LOCATION",
+	"GOOGLE_CLOUD_PROJECT",
+	"GROQ_API_KEY",
+	"HF_TOKEN",
+	"HUGGINGFACE_HUB_TOKEN",
+	"KIMI_API_KEY",
+	"META_API_KEY",
+	"MINIMAX_API_KEY",
+	"MINIMAX_CN_API_KEY",
+	"MISTRAL_API_KEY",
+	"MOONSHOT_API_KEY",
+	"NVIDIA_API_KEY",
+	"OPENAI_API_KEY",
+	"OPENCODE_API_KEY",
+	"OPENROUTER_API_KEY",
+	"PENFIELD_API_KEY",
+	"PENFIELD_JWT",
+	"PENPI_PENFIELD_API_KEY",
+	"PENPI_PENFIELD_API_KEY_FILE",
+	"QWEN_API_KEY",
+	"QWEN_TOKEN_PLAN_API_KEY",
+	"QWEN_TOKEN_PLAN_CN_API_KEY",
+	"RADIUS_API_KEY",
+	"TOGETHER_API_KEY",
+	"TYPESAFE_API_KEY",
+	"XAI_API_KEY",
+	"XIAOMI_API_KEY",
+	"XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+	"XIAOMI_TOKEN_PLAN_CN_API_KEY",
+	"XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+	"ZAI_API_KEY",
+	"ZAI_CODING_CN_API_KEY",
+] as const;
+
+export function applyOfflineGuard(env: NodeJS.ProcessEnv = process.env): void {
+	if (env.PI_LIVE_E2E === "1") return;
+	for (const key of LIVE_PROVIDER_ENV_VARS) {
+		delete env[key];
+	}
+	env.PI_NO_LOCAL_LLM = "1";
+	env.AWS_EC2_METADATA_DISABLED = "true";
+	env.NPM_CONFIG_UPDATE_NOTIFIER = "false";
+}
+
+applyOfflineGuard();

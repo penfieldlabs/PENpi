@@ -1,39 +1,14 @@
 /**
- * Engine switch for the engine tests. CONTEXT_ENGINE_BASELINE=1 loads the frozen copy delivered in round 1
- * (reference/r1-context-engine.ts, or CONTEXT_ENGINE_BASELINE_PATH); anything else loads the engine PENpi ships
+ * Engine entry point for the context-engine test suite: loads the engine PENpi ships
  * (.pi/extensions/penpi/engine).
- * Exports that the baseline lacks are undefined there; tests must not depend on them for verdicts.
  */
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type * as Engine from "../../../../../.pi/extensions/penpi/engine/index.ts";
+import * as engine from "../../../../../.pi/extensions/penpi/engine/index.ts";
 
-const FROZEN =
-	process.env.CONTEXT_ENGINE_BASELINE_PATH ??
-	join(dirname(fileURLToPath(import.meta.url)), "reference", "r1-context-engine.ts");
-export const ENGINE_LABEL = process.env.CONTEXT_ENGINE_BASELINE === "1" ? "baseline" : "revised";
-
-/**
- * The frozen file sits outside any tsconfig, which the test transformer requires, so the baseline is
- * loaded from a byte-identical copy next to this file (checked by SHA-256 on every load).
- */
-function baselinePath(): string {
-	const source = readFileSync(FROZEN);
-	const copy = join(dirname(fileURLToPath(import.meta.url)), ".baseline", "context-engine.ts");
-	mkdirSync(dirname(copy), { recursive: true });
-	writeFileSync(copy, source);
-	const hash = (buffer: Buffer) => createHash("sha256").update(buffer).digest("hex");
-	if (hash(readFileSync(copy)) !== hash(source)) throw new Error("baseline copy differs from the frozen engine");
-	return copy;
-}
-
-/** The engine PENpi ships. Absolute: Vite resolves an ignored dynamic import's relative path from its root. */
-const SHIPPED = fileURLToPath(new URL("../../../../../.pi/extensions/penpi/engine/index.ts", import.meta.url));
-export const ENGINE_PATH = ENGINE_LABEL === "baseline" ? baselinePath() : SHIPPED;
-
-const engine = (await import(/* @vite-ignore */ ENGINE_PATH)) as typeof Engine;
+export const ENGINE_LABEL = "revised";
+export const ENGINE_PATH = fileURLToPath(
+	new URL("../../../../../.pi/extensions/penpi/engine/index.ts", import.meta.url),
+);
 
 export const createContextEngine = engine.createContextEngine;
 export const newStats = engine.newStats;

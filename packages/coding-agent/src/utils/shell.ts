@@ -183,11 +183,12 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 
 	// PENpi: strip the Penfield credentials so they cannot leak into agent-spawned
 	// shell commands: the bearer token (PENFIELD_JWT) and the long-lived API key
-	// (PENPI_PENFIELD_API_KEY). PENpi and the embedded adapter read process.env
+	// (PENPI_PENFIELD_API_KEY / PENPI_PENFIELD_API_KEY_FILE). PENpi and the embedded adapter read process.env
 	// directly and are unaffected. (Defense in depth: MCP servers the adapter itself
 	// spawns still inherit them; a scoped, short-lived token is the real fix.)
 	delete env.PENFIELD_JWT;
 	delete env.PENPI_PENFIELD_API_KEY;
+	delete env.PENPI_PENFIELD_API_KEY_FILE;
 	return env;
 }
 

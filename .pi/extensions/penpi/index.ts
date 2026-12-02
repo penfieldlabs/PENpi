@@ -42,6 +42,7 @@ import { installPenpiEngine } from "./engine/entry.ts";
 import type { EngineHandle } from "./engine/index.ts";
 import { type AdapterConfig, buildAdapterConfig, ensurePenfieldMcpEntry, JWT_ENV } from "./mcp-config.ts";
 import {
+	ACCOUNT_CHANGED,
 	LOGIN_REQUIRED,
 	logoutStoredLogin,
 	PenfieldClient,
@@ -136,7 +137,7 @@ function fitEncoded(text: string, fullLength: number, limit = MAX_MEMORY_TEXT_CH
 }
 
 /** Lightweight per-instance status for the /penpi command. */
-/** 0.5.1: what one memory refresh did (the engine log and `/penpi doctor`). */
+/** what one memory refresh did (the engine log and `/penpi doctor`). */
 type RefreshOutcome = "changed" | "unchanged" | "skipped" | "failed";
 
 /**
@@ -170,24 +171,52 @@ export interface PenpiDeps {
 	 * which then run without an engine.
 	 */
 	installEngine?: (pi: ExtensionAPI) => EngineHandle;
+	/** Minimum interval (ms) between background agent_end memory refreshes on zero-delta turns (default 10 min). */
+	refreshCooldownMs?: number;
 }
 
+const PENPI_DEDUPE_CHANNEL = "penpi:dedupe-probe";
+const registeredApis = new WeakSet<object>();
+
 export default async function penpi(pi: ExtensionAPI) {
-	// Dedupe guard: when PENpi is installed globally AND present project-locally (e.g.
-	// running inside the repo), pi discovers both copies in the same load pass.
-	//
-	// The guard must be armed for the DURATION of a load pass and disarmed afterwards:
-	// `/reload` re-imports every extension into the same process (jiti, moduleCache:false)
-	// against a brand-new runner, so a guard that stayed armed would skip registration
-	// entirely and leave the session with no PENpi and — since the fork disables
-	// compaction — no context management at all. session_start fires after the load pass,
-	// which is exactly when it is safe to disarm (see disarmDuplicateGuard).
+	// Deduplicate global + project-local copies discovered in the same session load pass.
+	// When pi.events is present (every real Pi session), probe the session's shared EventBus
+	// synchronously so concurrent AgentSessions stay isolated while same-pass duplicates skip.
+	if (registeredApis.has(pi)) {
+		if (process.env.PENPI_DEBUG === "1") console.error("[PENpi] already registered on this API — skipping duplicate");
+		return;
+	}
+	const events = (
+		pi as {
+			events?: {
+				emit?: (ch: string, data: unknown) => void;
+				on?: (ch: string, fn: (data: unknown) => void) => unknown;
+			};
+		}
+	).events;
+	if (typeof events?.emit === "function" && typeof events?.on === "function") {
+		const probe = { loaded: false };
+		events.emit(PENPI_DEDUPE_CHANNEL, probe);
+		if (probe.loaded) {
+			if (process.env.PENPI_DEBUG === "1")
+				console.error("[PENpi] already loaded in this session — skipping duplicate");
+			return;
+		}
+		events.on(PENPI_DEDUPE_CHANNEL, (data) => {
+			if (data && typeof data === "object") (data as { loaded?: boolean }).loaded = true;
+		});
+		registeredApis.add(pi);
+		await penpiCore(pi, defaultDeps());
+		return;
+	}
+	// Fallback for minimal test doubles without pi.events (disarmed on session_start).
 	const g = globalThis as { __PENPI_LOADED__?: boolean };
 	if (g.__PENPI_LOADED__) {
 		if (process.env.PENPI_DEBUG === "1") console.error("[PENpi] already loaded in this pass — skipping duplicate");
 		return;
 	}
 	g.__PENPI_LOADED__ = true;
+	registeredApis.add(pi);
 	await penpiCore(pi, defaultDeps());
 }
 
@@ -223,7 +252,7 @@ async function installEmbeddedAdapter(pi: ExtensionAPI, config: AdapterConfig): 
 }
 
 /**
- * `/mcp` when the embedded adapter did not load (0.6.0). Pi 1.4 leaves its built-in MCP out only because an extension
+ * `/mcp` when the embedded adapter did not load. Pi 1.4 leaves its built-in MCP out only because an extension
  * registers `/mcp`; without one it loads it, and the built-in starts the servers in a trusted project's `.pi/mcp.json`
  * (ADR 0026). This command keeps the built-in out and tells the user what failed. It writes no settings.
  */
@@ -334,7 +363,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// Per-instance state (this closure, not module-level) so penpiCore is reentrant
 	// and the DI boundary is clean — no shared client/status across instances.
 	let client: PenfieldClient | undefined;
-	/** 0.6.0: the startup token fetch (publishTokenBeforeAdapter) while it may still be running; see session_start. */
+	/** the startup token fetch (publishTokenBeforeAdapter) while it may still be running; see session_start. */
 	let startupToken: Promise<unknown> | undefined;
 	const status: PenpiStatus = {};
 	/**
@@ -349,7 +378,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	 * reads awaken + reflect again in the background; a changed briefing is handed to the engine, which puts
 	 * it into the system prompt at its next cut (setSectionAtNextCut). `orientation` stays the session-start
 	 * text (what before_agent_start sets, so Pi records no change). `queuedKey` identifies the newest memory
-	 * handed over (0.5.2): the briefing, the reflection without its drifting scores (refreshKey) and the section
+	 * handed over: the briefing, the reflection without its drifting scores (refreshKey) and the section
 	 * cap. Penfield's reflect re-scores its top memories over time, so the same memories read minutes apart differ
 	 * in a score digit; that alone is not a change. `refreshGeneration` invalidates a read still running when the
 	 * session changes.
@@ -365,7 +394,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		memoryRaw ? composeOrientation(memoryRaw.briefing, memoryRaw.reflection, cap).content : undefined,
 	);
 	/**
-	 * 0.5.1: what the refresh after each run did, for the engine log and `/penpi doctor`. A failed read (orient's or
+	 * what the refresh after each run did, for the engine log and `/penpi doctor`. A failed read (orient's or
 	 * a refresh's) makes the next refresh reconnect first, once per run, instead of skipping the session's memory
 	 * for good. Logged without memory text: an outcome, and for a failure the error.
 	 */
@@ -373,13 +402,15 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	let lastRefresh: { at: number; outcome: RefreshOutcome } | undefined;
 	let lastRefreshError: string | undefined;
 	let readFailed = false;
-	/** The session's orientation failed (connect, login or read): each run after it tries the read once (0.5.2). */
+	let lastMemoryReadAt = 0;
+	const refreshCooldownMs = deps.refreshCooldownMs ?? REFRESH_COOLDOWN_MS;
+	/** The session's orientation failed (connect, login or read): each run after it tries the read once. */
 	let orientFailed = false;
 	/** The orientation failed for want of a login: no read can succeed until /penpi login, so none is tried. */
 	let noLogin = false;
 	/** A read after a failed orientation brought the briefing; from then on the refresh runs as usual. */
 	let healed = false;
-	/** The session has shown its one warning about a failed refresh (0.5.2). */
+	/** The session has shown its one warning about a failed refresh. */
 	let warnedRefreshFailure = false;
 	const recordRefresh = (outcome: RefreshOutcome, detail?: string, error?: string) => {
 		refreshCounts[outcome]++;
@@ -429,8 +460,17 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				return;
 			}
 			if (sub === "logout") {
-				// 0.6.1: revoke the stored login at Penfield, remove it here, and clear this session's bearer.
+				// revoke the stored login at Penfield, remove it here, and clear this session's bearer and memory.
 				const cfg = resolvePenfield();
+				refreshGeneration++;
+				orientation = undefined;
+				memoryRaw = undefined;
+				queuedKey = undefined;
+				status.orientedAt = undefined;
+				noLogin = true;
+				orientFailed = false;
+				healed = false;
+				engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
 				await client?.disconnect();
 				client = undefined;
 				if (cfg.authMode === "deviceCode") ctx.ui.notify("PENpi: logging out of Penfield…", "info");
@@ -468,7 +508,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 						"  An API key is configured (settings or PENPI_PENFIELD_API_KEY); there is no stored login to revoke, and the key is not removed, so PENpi logs in again with it at the next start.",
 					);
 				else {
-					// 0.6.1 review (N2): exactly what stops and what keeps working.
+					// exactly what stops and what keeps working.
 					lines.push(
 						`  Stops now: PENpi's own use of Penfield in this session, and in your other PENpi sessions at their next request (they ask for \`/penpi login\`)${revocation.kind === "revoked" ? "; any refresh with the old refresh token, which Penfield has revoked" : ""}.`,
 					);
@@ -549,7 +589,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			// 0.6.1: the folder Pi itself writes this project's sessions to (sessionDir, --session-dir,
+			if (!params.query.trim()) {
+				return {
+					content: [{ type: "text", text: "Provide a non-empty search query for search_transcript." }],
+					details: {},
+				};
+			}
+			// the folder Pi itself writes this project's sessions to (sessionDir, --session-dir,
 			// PI_CODING_AGENT_SESSION_DIR), not one rebuilt from the cwd; an in-memory session has none.
 			const own = sessionDirForCwd(ctx.cwd);
 			const dir = ctx.sessionManager.getSessionDir() || own;
@@ -561,7 +607,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			const res = await searchTranscripts(dir, params.query, {
 				limit: params.limit ?? 10,
 				hiddenCustomTypes: [BRIEFING_CUSTOM_TYPE, ...(engine?.options.hiddenCustomTypes ?? [])],
-				// 0.6.1 review: a folder that is not this project's own holds other projects' sessions too.
+				// a folder that is not this project's own holds other projects' sessions too.
 				...(resolve(dir) === resolve(own) ? {} : { onlyCwd: ctx.cwd }),
 			});
 			if (res.matches.length === 0) {
@@ -592,26 +638,36 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		refreshSharedToken();
 	});
 
-	// The orientation briefing as a system prompt section (see `orientation`). Raw mode never sets it.
+	// The orientation briefing as a system prompt section (see `orientation`). Raw mode or logout clears it.
 	pi.on("before_agent_start", (event) => {
 		if (orientation !== undefined) event.systemPromptOptions.sections[BRIEFING_SECTION] = orientation;
+		else delete event.systemPromptOptions.sections[BRIEFING_SECTION];
 	});
 
-	// E8.14: after each run, read the memory again for the engine's next cut (never mid-run, one read at a time).
-	pi.on("agent_end", (_event, ctx) => {
+	// Refresh Penfield memory after a run when memory was mutated, recovery/healing is needed,
+	// or the refresh cooldown has elapsed; skip redundant RPCs on zero-delta turns.
+	pi.on("agent_end", (event, ctx) => {
 		if (!engine) return;
-		// 0.5.2: after a failed orientation, each run tries the read once; the briefing it brings is queued for the
-		// next cut, as a login's is (D20), so the prompt still changes only at a cut. Raw mode orients nothing on
-		// purpose: no read and no line.
 		const healing = orientation === undefined && !healed;
 		if (healing && !orientFailed) return;
 		if (refreshing) {
-			// One read at a time: the previous run's read is still going, so this run gets none of its own.
 			recordRefresh("skipped", "still running");
 			return;
 		}
 		if (healing && noLogin) {
 			recordRefresh("skipped", "not oriented");
+			return;
+		}
+		const eventMessages = (event as { messages?: unknown } | undefined)?.messages;
+		if (
+			Array.isArray(eventMessages) &&
+			!healing &&
+			!readFailed &&
+			!turnMutatedPenfield(eventMessages) &&
+			lastMemoryReadAt > 0 &&
+			Date.now() - lastMemoryReadAt < refreshCooldownMs
+		) {
+			recordRefresh("skipped", "no memory change");
 			return;
 		}
 		const c = client;
@@ -632,6 +688,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				const { awoken, reflection } = await readMemory(c);
 				if (generation !== refreshGeneration) return;
 				readFailed = false;
+				lastMemoryReadAt = Date.now();
 				const rawBriefing = extractBriefing(awoken.data) ?? awoken.text;
 				const cap = engine.sectionCap(ctx, BRIEFING_SECTION, MEMORY_SECTION_FRACTION, MEMORY_SECTION_MAX_TOKENS);
 				const key = refreshKey(rawBriefing, reflection.text, cap?.cap);
@@ -659,8 +716,8 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				if (generation !== refreshGeneration) return;
 				readFailed = true;
 				recordRefresh("failed", errLine(err), errLine(err));
-				// 0.5.2: the engine log is opt-in, and doctor helps only if someone looks: say it once per session.
-				// 0.6.0: not while healing a failed orientation, which the user was already told about at start.
+				// the engine log is opt-in, and doctor helps only if someone looks: say it once per session.
+				// not while healing a failed orientation, which the user was already told about at start.
 				if (!warnedRefreshFailure && !healing) {
 					warnedRefreshFailure = true;
 					ctx.ui.notify(
@@ -710,7 +767,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			}
 		}
 
-		// 0.6.0: a startup token fetch that outlived STARTUP_TOKEN_WAIT_MS (a slow refresh) finishes first, so this
+		// a startup token fetch that outlived STARTUP_TOKEN_WAIT_MS (a slow refresh) finishes first, so this
 		// session's client reads the token it stored instead of sending the same refresh token a second time.
 		if (startupToken) {
 			const pending = startupToken;
@@ -808,7 +865,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		const adapterPi = withoutPiMcpServers(pi, (name) => {
 			if (name === "mcp") adapterRegisteredMcp = true;
 		});
-		// 0.6.0: without the adapter's `/mcp`, Pi 1.4 would load its built-in MCP (a trusted project's .pi/mcp.json).
+		// without the adapter's `/mcp`, Pi 1.4 would load its built-in MCP (a trusted project's .pi/mcp.json).
 		const unavailable = (problem: string): void => {
 			adapterProblems.push(`${problem}; no MCP server runs, Penfield's included`);
 			if (!adapterRegisteredMcp) registerUnavailableMcp(pi, problem);
@@ -841,7 +898,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	}
 
 	/**
-	 * 0.6.0: an `eager` or `keep-alive` penfield entry makes the adapter connect while extensions load, before
+	 * an `eager` or `keep-alive` penfield entry makes the adapter connect while extensions load, before
 	 * session_start publishes `PENFIELD_JWT` (the race in mcp-config.ts's header), so its first connect went out with
 	 * no token and got a 401. PENpi now publishes the token first, from the stored login (refreshing an expired access
 	 * token, never prompting). Without one, the entry is `lazy` for this session, so the adapter never connects
@@ -880,7 +937,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	 * (callers handle + disconnect).
 	 */
 	async function orient(ctx: ExtensionContext, cfg: PenfieldConfig, reason: string, inject: boolean): Promise<void> {
-		// 0.5.1: every failure is logged, the connect's (an expired login, the network) as well as the read's.
+		// every failure is logged, the connect's (an expired login, the network) as well as the read's.
 		try {
 			await orientSession(ctx, cfg, reason, inject);
 			orientFailed = false;
@@ -976,6 +1033,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		if (penpiCfg.displayBriefing) ctx.ui.notify(content, "info");
 
 		status.orientedAt = Date.now();
+		lastMemoryReadAt = status.orientedAt;
 		ctx.ui.notify(`PENpi: oriented from Penfield (${cfg.env}) — awaken + reflect loaded.`, "info");
 	}
 
@@ -994,9 +1052,19 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				process.env[JWT_ENV] = t;
 			})
 			.catch((err) => {
-				// 0.6.1 review: logged out (here or in another session): the adapter must not reconnect with the old
-				// bearer. Any other failure keeps the previous token; the next call retries.
-				if ((err as Error)?.message === LOGIN_REQUIRED) delete process.env[JWT_ENV];
+				// Logged out or switched accounts in another session: drop the old bearer and clear in-memory
+				// Penfield state so the session cannot keep injecting or writing across accounts.
+				const message = (err as Error)?.message;
+				if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
+					delete process.env[JWT_ENV];
+					refreshGeneration++;
+					orientation = undefined;
+					memoryRaw = undefined;
+					queuedKey = undefined;
+					status.orientedAt = undefined;
+					noLogin = true;
+					engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
+				}
 			});
 	}
 }
@@ -1018,11 +1086,51 @@ export function disarmDuplicateGuard(): void {
 /** D21: the longest shutdown waits for a Penfield read still running (a refresh) before disconnecting. */
 const REFRESH_SHUTDOWN_WAIT_MS = 2_000;
 
-/** 0.6.0: the longest startup waits for a token before an eager adapter loads (a refresh of an expired one). */
+/** Minimum interval between background agent_end Penfield refreshes on turns that did not write memory. */
+export const REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
+
+const PENFIELD_WRITE_TOOLS = new Set([
+	"store",
+	"update_memory",
+	"delete_memory",
+	"connect",
+	"disconnect",
+	"save_context",
+]);
+
+function isPenfieldWriteToolName(name: string): boolean {
+	const bare = name.replace(/^penfield[_:.-]/i, "").toLowerCase();
+	return PENFIELD_WRITE_TOOLS.has(bare);
+}
+
+/** True when any tool call or result in a completed turn invoked a Penfield memory-mutating tool. */
+export function turnMutatedPenfield(messages: unknown): boolean {
+	if (!Array.isArray(messages)) return false;
+	for (const message of messages) {
+		if (!message || typeof message !== "object") continue;
+		const m = message as { role?: string; toolName?: string; content?: unknown };
+		if (m.role === "toolResult" && typeof m.toolName === "string" && isPenfieldWriteToolName(m.toolName)) {
+			return true;
+		}
+		if (m.role === "assistant" && Array.isArray(m.content)) {
+			for (const block of m.content as Array<{ type?: string; name?: string; arguments?: unknown }>) {
+				if (block?.type !== "toolCall" || typeof block.name !== "string") continue;
+				if (isPenfieldWriteToolName(block.name)) return true;
+				if (block.name === "mcp" && block.arguments && typeof block.arguments === "object") {
+					const tool = (block.arguments as { tool?: unknown }).tool;
+					if (typeof tool === "string" && isPenfieldWriteToolName(tool)) return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+/** the longest startup waits for a token before an eager adapter loads (a refresh of an expired one). */
 const STARTUP_TOKEN_WAIT_MS = 10_000;
 
 /**
- * 0.5.2: the refresh's comparison key. Penfield's reflect result is JSON whose `top_memories` carry a `score` that
+ * the refresh's comparison key. Penfield's reflect result is JSON whose `top_memories` carry a `score` that
  * drifts over time (a read four minutes later differs in one score digit, with the same memories in the same order).
  * The key leaves those scores out, so score drift alone is not a change; any other difference (a memory added,
  * removed or reordered, a changed briefing or section cap) is. A reflection that is not such JSON is compared whole.
@@ -1218,7 +1326,7 @@ function errMsg(err: unknown): string {
 export const ERROR_TEXT_MAX = 200;
 
 /**
- * 0.5.1: an error as one short line. A transport error can carry a whole HTTP response body (the MCP SDK puts it in
+ * an error as one short line. A transport error can carry a whole HTTP response body (the MCP SDK puts it in
  * the message), such as a proxy's multi-line HTML error page: whitespace is collapsed and the text is capped.
  */
 export function errLine(err: unknown, max = ERROR_TEXT_MAX): string {
