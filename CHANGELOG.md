@@ -4,8 +4,8 @@ All notable changes to **PENpi**. Format: [Keep a Changelog](https://keepachange
 PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 `packages/coding-agent/CHANGELOG.md`.)
 
-Benchmark figures come from [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench), PENpi's
-harness and decision-gate suite (earlier entries marked *unpublished* predate its public release).
+Figures marked *unpublished* come from PENpi-bench, PENpi's own benchmark. Its code and runs are
+not public yet, so these figures can't be checked from outside.
 
 ## [0.10.0] — 2026-12-02
 
@@ -23,9 +23,6 @@ harness and decision-gate suite (earlier entries marked *unpublished* predate it
 - **Complete `bashExecution` (`!command`) contract:** `!command` outputs and oversized commands are unit-capped with exact `formatBashExecution` recall offsets, searchable via `context_search`, and recallable verbatim via `context_recall`, while excluded `!!command` turns cost 0 tokens and stay hidden across `context_search`, `context_recall`, and `search_transcript`. `context_recall` also refuses recalling `context_search`/`context_recall` result entries and guards invalid `limit`/`offset` arguments.
 - **Planner, image eviction & Anthropic thinking clamp:** forced cuts (`recap` / header reformat) preserve the window when below `lowWater`, `evictImages` forwards `opts.defaultImageTokens`, and Anthropic extended-thinking clamping drops `thinking` when clamped `max_tokens <= 1024` instead of emitting invalid `budget_tokens >= max_tokens`.
 - **Penfield refresh & session hygiene:** throttles redundant `agent_end` `awaken`/`reflect` RPCs on zero-delta turns (refreshing on Penfield writes, failure recovery, or cooldown), detects cross-account switches in the token store immediately, deduplicates multi-session loading via `pi.events` instead of a process-global flag, removes module-global `defaultImageTokens` mutation, and bounds per-request in-memory telemetry arrays.
-
-### Verified
-- **Head-to-head [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench) study (`penpi-0100-vs-stock`, DeepSeek V4.1 Flash on Pearl Research fp4, 29/30 kept pairs; see `results/README.md`):** **`PASS: no sign of harm`** — exact fact recall **99.7% (289/290)** vs. stock Pi `v1.6.0` **76.9% (223/290)** (`+22.8 pts`, observed file/tool facts **100.0% (116/116)** vs. **42.2% (49/116)**), **100.0% (58/58)** task success and compliance in both readings, **0** compaction events, **0** summarization requests, and **0** silent-truncation false positives across all 30 candidate units (`$0.0684`/unit vs. `$0.0978`/unit).
 
 ## [0.9.0] — 2026-11-29
 
