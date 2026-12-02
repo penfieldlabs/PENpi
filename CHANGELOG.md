@@ -4,13 +4,13 @@ All notable changes to **PENpi**. Format: [Keep a Changelog](https://keepachange
 PENpi versioning starts at `0.1.0`. (Pi core has its own changelog at
 `packages/coding-agent/CHANGELOG.md`.)
 
-Figures marked *unpublished* come from PENpi-bench, PENpi's own benchmark. Its code and runs are
-not public yet, so these figures can't be checked from outside.
+Benchmark figures come from [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench), PENpi's
+harness and decision-gate suite (earlier entries marked *unpublished* predate its public release).
 
-## [Unreleased]
+## [0.10.0] — 2026-12-02
 
 ### Changed
-- **Unified single-BPE token accounting & detector simplification (ADR 0037):** replaced both the legacy character-class `DENSITY` / 7-arm `textTokensFloor` / `zlib.deflateRawSync` heuristic stack and `0.9.0`'s HuggingFace tokenizer downloader, 768 MB worker thread, Jinja reasoning-rule table, and shadow HTTP `countapi` stack with a single lazy-loaded, piece- and `WeakMap`-cached heap-accelerated `o200k_base` BPE counter (`js-tiktoken/lite`, pinned) reconciled via learned per-model EMA ratio (`ratioFloor: 0.5`). Removes `@huggingface/tokenizers` from the extension, eliminates runtime HuggingFace downloads and background worker memory overhead, and retires `penpi.tokenizer` / `penpi.countApi` with clean startup warnings (~50k LOC deleted).
+- **Unified single-BPE token accounting & detector simplification (ADR 0037):** replaced both the legacy character-class `DENSITY` / 7-arm `textTokensFloor` / `zlib.deflateRawSync` heuristic stack and `0.9.0`'s HuggingFace tokenizer downloader, 768 MB worker thread, Jinja reasoning-rule table, and shadow HTTP `countapi` stack with a single lazy-loaded, piece- and `WeakMap`-cached heap-accelerated `o200k_base` BPE counter (`js-tiktoken/lite`, pinned) reconciled via learned per-model EMA ratio (`ratioFloor: 0.5`). Removes `@huggingface/tokenizers` from the extension, eliminates runtime HuggingFace downloads and background worker memory overhead, and retires `penpi.tokenizer` / `penpi.countApi` with version-accurate startup warnings (~49k net LOC deleted).
 - **`cacheWarming` defaults to `"off"`** (and `enableInstallTelemetry` defaults to `false`). Idle sessions no longer send unprompted background cache-refresh requests. Users who rely on long pauses between turns and want Pi's idle cache keepalives to avoid cache-TTL misses can opt back in with `"cacheWarming": "idle"` in global `~/.pi/agent/settings.json`.
 - **Fail-closed offline tests & faster local gate:** direct `npx vitest run` invocations strip ambient provider API keys and refuse `~/.pi/agent/auth.json` reads/refreshes unless `PI_LIVE_E2E=1` is set; `test.sh` disables npm update checks and blackholes outbound HTTP(S) proxy traffic to a dead local port. Consolidated fragmented version-prefixed test files, shared tokenizer caches across honest-provider tests, and sped up `npm run test:penpi`.
 
@@ -20,9 +20,12 @@ not public yet, so these figures can't be checked from outside.
 
 ### Fixed
 - **Complete wire-converter modeling (`serializer.ts`):** explicitly models `openai-responses`, `openai-codex-responses`, `azure-openai-responses`, `google-generative-ai`, `google-vertex`, and `mistral-conversations`, and hoists `stopReason === "error" | "aborted"` and cross-model thinking stripping across all APIs.
-- **Complete `bashExecution` (`!command`) contract:** `!command` outputs are now unit-capped like tool results, searchable via `context_search`, and recallable verbatim via `context_recall`, while excluded `!!command` turns cost 0 tokens and stay hidden. `context_recall` also refuses recalling `context_search`/`context_recall` result entries.
-- **Forced cuts preserve the window when below `lowWater`:** `planner.ts` no longer unconditionally drops the oldest turn on a forced cut (`recap` / header reformat).
+- **Complete `bashExecution` (`!command`) contract:** `!command` outputs and oversized commands are unit-capped with exact `formatBashExecution` recall offsets, searchable via `context_search`, and recallable verbatim via `context_recall`, while excluded `!!command` turns cost 0 tokens and stay hidden across `context_search`, `context_recall`, and `search_transcript`. `context_recall` also refuses recalling `context_search`/`context_recall` result entries and guards invalid `limit`/`offset` arguments.
+- **Planner, image eviction & Anthropic thinking clamp:** forced cuts (`recap` / header reformat) preserve the window when below `lowWater`, `evictImages` forwards `opts.defaultImageTokens`, and Anthropic extended-thinking clamping drops `thinking` when clamped `max_tokens <= 1024` instead of emitting invalid `budget_tokens >= max_tokens`.
 - **Penfield refresh & session hygiene:** throttles redundant `agent_end` `awaken`/`reflect` RPCs on zero-delta turns (refreshing on Penfield writes, failure recovery, or cooldown), detects cross-account switches in the token store immediately, deduplicates multi-session loading via `pi.events` instead of a process-global flag, removes module-global `defaultImageTokens` mutation, and bounds per-request in-memory telemetry arrays.
+
+### Verified
+- **Head-to-head [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench) study (`penpi-0100-vs-stock`, DeepSeek V4.1 Flash on Pearl Research fp4, 29/30 kept pairs; see `results/README.md`):** **`PASS: no sign of harm`** — exact fact recall **99.7% (289/290)** vs. stock Pi `v1.6.0` **76.9% (223/290)** (`+22.8 pts`, observed file/tool facts **100.0% (116/116)** vs. **42.2% (49/116)**), **100.0% (58/58)** task success and compliance in both readings, **0** compaction events, **0** summarization requests, and **0** silent-truncation false positives across all 30 candidate units (`$0.0684`/unit vs. `$0.0978`/unit).
 
 ## [0.9.0] — 2026-11-29
 
