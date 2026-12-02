@@ -20,11 +20,18 @@ three tiers of memory, none of which summarize your work away:
   the input budget, the engine cuts at a turn boundary so it falls to 45%, and the oldest
   messages leave the model's view. The cut persists, which keeps the provider's prompt
   cache, and the session rides in a healthy band instead of pinned near 100%, which suits
-  the many models that degrade past ~70–80% utilization. On cost it is neutral, not a
-  saving: in the PENpi-bench release gate on 2026-10-26, measured on RC5 (the 0.5.0
-  code without the tool-call repair), the billed cost per filler step was about the same as stock Pi's ($0.0038 against $0.0037). These are unpublished benchmark data:
-  PENpi-bench and its runs are not public yet, so the figures can't be checked from outside. A
-  later scan of that run found no agent in it that read its own session file from disk. A header after each cut carries your
+  the many models that degrade past ~70–80% utilization. On cost it is slightly higher, not a
+  saving: in the [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench) `0.10.0` held-out
+  matched-length study (`penpi-0100-heldout-matched-20261202`, 28 of 30 kept pairs at matched
+  `35.0` vs. `35.0` filler steps on a fresh 30-session seed, `deepseek/deepseek-v4.1-flash-1017`
+  Pearl Research `fp4` at a declared `200k` window, `engine-only.ts` with Penfield memory off),
+  PENpi achieved **100.0% (280/280)** vs. stock Pi v1.6.0's **75.7% (212/280)** exact fact recall
+  (**+24.3 pts**, session-level paired t `[+20.4, +28.2]`; normalized **100.0%** vs. **80.4%**;
+  without `f09` **100.0%** vs. **77.4%**), **100.0% (56/56)** task success & rule compliance in
+  both arms, and **0** compactions/summaries/warnings at **+11.3%** billed session cost
+  (`$0.1117` vs. `$0.1003`/unit) and **−13.3%** wall time (`446.6 s` vs. `515.4 s`). Raw study
+  tarballs and full caveats live in [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench).
+  A header after each cut carries your
   earlier messages verbatim and says how to get the rest back
   (`context_search` / `context_recall`). See [docs/CONTEXT_ENGINE.md](docs/CONTEXT_ENGINE.md).
 - **Tier 2 — Penfield:** curated, persistent memory the agent uses **deliberately**
