@@ -106,4 +106,33 @@ describe("searchTranscripts", () => {
 		expect((await searchTranscripts(dir, "needle")).matches).toHaveLength(1);
 		expect((await searchTranscripts("/no/such/dir", "x")).matches).toHaveLength(0);
 	});
+
+	it("never leaks compaction systemMessage, private details, or base64 image payloads, and rejects blank queries", async () => {
+		const dir = fixtureDir({
+			"a.jsonl": [
+				JSON.stringify({
+					type: "compaction",
+					summary: "",
+					systemMessage: "<penpi-memory>SECRET_PENFIELD_MEMORY</penpi-memory>",
+					timestamp: 1,
+				}),
+				JSON.stringify({
+					type: "message",
+					message: {
+						role: "user",
+						content: [{ type: "image", data: "BASE64_SECRET_PAYLOAD", mimeType: "image/png" }],
+						details: { privateToken: "PRIVATE_DETAILS_TOKEN" },
+						timestamp: 2,
+					},
+				}),
+				JSON.stringify({ type: "usage", data: "USAGE_SECRET_TOKEN", timestamp: 3 }),
+				msg("user", "normal visible message"),
+			],
+		});
+		expect((await searchTranscripts(dir, "SECRET_PENFIELD_MEMORY")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "BASE64_SECRET_PAYLOAD")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "PRIVATE_DETAILS_TOKEN")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "USAGE_SECRET_TOKEN")).matches).toHaveLength(0);
+		expect((await searchTranscripts(dir, "   ")).matches).toHaveLength(0);
+	});
 });

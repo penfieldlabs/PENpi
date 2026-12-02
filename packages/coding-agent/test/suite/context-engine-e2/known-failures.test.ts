@@ -119,10 +119,13 @@ function summary(runs: ReturnType<typeof run>[], entries: unknown, expectRuns = 
 }
 
 describe("E2 known failures", () => {
-	it("the repository's entries are valid and empty for 0.10.0", () => {
+	it("the repository's entries are valid and match the 0.10.0 measured limits", () => {
 		const entries = loadKnownFailures();
 		expect(validateKnownFailures(entries)).toEqual([]);
-		expect(entries).toEqual([]);
+		expect(entries.map((e) => [e.run, e.criterion, e.maxLag, e.until])).toEqual([
+			["coding.o200k.32k.silent-messages", "C6 detection-lag", 4, "0.11.0"],
+			["data.o200k.1m.silent-messages", "C6 detection-lag", 4, "0.11.0"],
+		]);
 	});
 
 	it("a run's path: a count API run the estimate's growth rule judged in part reads fallback; a tokenizer's exact run never does", () => {

@@ -32,10 +32,10 @@ case "$(basename "${SHELL:-/bin/bash}")" in
 esac
 if [ "$PROFILE_KIND" = fish ]; then
   ENV_L1='set -gx PATH $HOME/.local/bin $PATH'
-  ENV_L2="set -gx PENPI_MCP_CONFIG_PATH \"$MCP\""
+  ENV_L2='if set -q PI_CODING_AGENT_DIR; set -gx PENPI_MCP_CONFIG_PATH "$PI_CODING_AGENT_DIR/mcp.json"; else; set -gx PENPI_MCP_CONFIG_PATH "$HOME/.pi/agent/mcp.json"; end'
 else
   ENV_L1='export PATH="$HOME/.local/bin:$PATH"'
-  ENV_L2="export PENPI_MCP_CONFIG_PATH=\"$MCP\""
+  ENV_L2='export PENPI_MCP_CONFIG_PATH="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"'
 fi
 
 # Validate the managed shell block before ANY install/uninstall mutation. A partial,
@@ -61,11 +61,13 @@ validate_block() {
   }
 }
 
-# Remove our already-validated managed block (portable — no `sed -i`).
+# Remove our already-validated managed block in place (preserves symlinks and permissions).
 remove_block() {
   [ "$(managed_block_state "$1")" = valid ] || return 0
   tmp="$(mktemp)"
-  awk -v b="$BEGIN" -v e="$END" '$0==b{s=1} s==0{print} $0==e{s=0}' "$1" >"$tmp" && mv "$tmp" "$1"
+  awk -v b="$BEGIN" -v e="$END" '$0==b{s=1} s==0{print} $0==e{s=0}' "$1" >"$tmp"
+  cat "$tmp" >"$1"
+  rm -f "$tmp"
 }
 
 # A managed marker must start on its own line. Shell rc files are allowed to end

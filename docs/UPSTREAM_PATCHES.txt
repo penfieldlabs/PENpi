@@ -190,9 +190,11 @@ packages/ai/src/providers/data/zai-coding-cn.json	committed model-data snapshot 
 packages/ai/src/providers/data/zai.json	committed model-data snapshot (offline builds)
 packages/ai/test/oauth.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json
 packages/ai/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
+packages/chord/package.json	temporary security pin: ws 8.23.1 (GHSA-37g9-w4hg-h9qr) until upstream bumps
 packages/coding-agent/README.md	upstream README plus a PENpi note
 packages/coding-agent/docs/settings.md	documents PENpi's compaction-off, cacheWarming-off, and install-telemetry-off defaults
-packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: minimatch 11.0.3 (GHSA-g3hv-75wg-m249) sits under pi-coding-agent, as in PENpi's root lockfile, where upstream's sits at the root
+packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (cross-spawn 7.1.2, minimatch 11.0.9, ws 8.23.1)
+packages/coding-agent/package.json	temporary security pins: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m), minimatch 11.0.9 until upstream bumps
 packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off", enableInstallTelemetry=false (settings-defaults.ts)
 packages/coding-agent/src/cli/args.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/extensions/loader.ts	core patch: hidden extension CLI flags
@@ -344,6 +346,7 @@ packages/coding-agent/test/utilities.ts	require PI_LIVE_E2E=1 before reading or 
 packages/coding-agent/vitest.config.ts	the context engine suite runs with its own config (ADR 0032)
 packages/durable/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
 packages/env/vitest.config.ts	skip daemon tests when the pi-env daemon is not built
+packages/mcp/package.json	temporary security pin: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m) until upstream bumps
 scripts/check-extension-graph.mjs	PENpi check: the extension's import graph and its workers (0.9.0, DP1)
 scripts/check-extension-graph.test.mjs	tests a PENpi script
 scripts/check-lockfile-versions.mjs	PENpi version-surface check; fails on a registry pi-ai (pi-mcp-adapter 7.x peer range)

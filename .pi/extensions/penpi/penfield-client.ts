@@ -23,8 +23,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { PenfieldConfig } from "./config.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-/** The error a TokenManager gives when there is no login to use (none stored, refused, or logged out: 0.6.1). */
+/** The error a TokenManager gives when there is no login to use (none stored, refused, or logged out). */
 export const LOGIN_REQUIRED = "Penfield device login required — run /penpi login";
+/** The error a TokenManager gives when another process logged into a different Penfield account. */
+export const ACCOUNT_CHANGED =
+	"Penfield account changed in token store — run /penpi login or restart to switch accounts";
 /** the device login's code expired before it was approved. */
 export const DEVICE_CODE_EXPIRED = "the Penfield login code expired before it was approved — run /penpi login again";
 
@@ -309,6 +312,9 @@ export class TokenManager {
 	 * every write failed) has only its in-memory pair, and keeps using it.
 	 */
 	private storeSeen = false;
+	/** Account identity bound on first observed stored token; fails closed if the store switches accounts. */
+	private boundAccount?: { sub?: string; clientId?: string };
+	private accountChanged = false;
 	/** Set by revoke() once Penfield accepted the refresh token's revocation (logoutStoredLogin reads it: P1). */
 	refreshTokenRevoked = false;
 
@@ -317,27 +323,38 @@ export class TokenManager {
 		this.onDeviceCode = onDeviceCode;
 	}
 
+	private bindOrDetectAccountSwitch(stored: StoredTokens | undefined): void {
+		if (!stored || this.cfg.authMode === "apiKey") return;
+		const sub = tokenSubject(stored.accessToken);
+		const clientId = stored.clientId;
+		if (!this.boundAccount) {
+			if (sub !== undefined || clientId !== undefined) this.boundAccount = { sub, clientId };
+			return;
+		}
+		const subMismatch = sub !== undefined && this.boundAccount.sub !== undefined && sub !== this.boundAccount.sub;
+		const clientMismatch =
+			clientId !== undefined && this.boundAccount.clientId !== undefined && clientId !== this.boundAccount.clientId;
+		if (subMismatch || clientMismatch) {
+			this.accountChanged = true;
+			this.mem = undefined;
+			throw new Error(ACCOUNT_CHANGED);
+		}
+	}
+
 	async getAccessToken(): Promise<string> {
+		if (this.accountChanged) throw new Error(ACCOUNT_CHANGED);
 		if (this.mem && this.mem.expiresAt - EXPIRY_SKEW_MS > Date.now()) {
 			if (this.loggedOut()) throw new Error(LOGIN_REQUIRED);
 			if (this.cfg.authMode !== "apiKey" && this.storeSeen) {
 				const onDisk = this.loadStore();
-				if (onDisk?.accessToken && onDisk.accessToken !== this.mem.accessToken) {
-					const accountChanged =
-						tokenSubject(onDisk.accessToken) !== tokenSubject(this.mem.accessToken) ||
-						(onDisk.clientId !== undefined &&
-							this.mem.clientId !== undefined &&
-							onDisk.clientId !== this.mem.clientId);
-					if (accountChanged) {
-						if (onDisk.expiresAt - EXPIRY_SKEW_MS > Date.now()) {
-							this.mem = onDisk;
-							return onDisk.accessToken;
-						}
-						this.mem = undefined;
-					} else if (onDisk.expiresAt > this.mem.expiresAt) {
-						this.mem = onDisk;
-						return onDisk.accessToken;
-					}
+				this.bindOrDetectAccountSwitch(onDisk);
+				if (
+					onDisk?.accessToken &&
+					onDisk.accessToken !== this.mem.accessToken &&
+					onDisk.expiresAt > this.mem.expiresAt
+				) {
+					this.mem = onDisk;
+					return onDisk.accessToken;
 				}
 			}
 			if (this.mem) return this.mem.accessToken;
@@ -380,7 +397,14 @@ export class TokenManager {
 	 */
 	hasNonInteractiveAuth(): boolean {
 		if (this.cfg.authMode === "apiKey") return Boolean(this.cfg.apiKey);
-		const s = this.mem ?? this.loadStore();
+		if (this.accountChanged) return false;
+		const onDisk = this.loadStore();
+		try {
+			this.bindOrDetectAccountSwitch(onDisk);
+		} catch {
+			return false;
+		}
+		const s = this.mem ?? onDisk;
 		if (!s) return false;
 		return Boolean(s.refreshToken) || s.expiresAt - EXPIRY_SKEW_MS > Date.now();
 	}
@@ -526,6 +550,7 @@ export class TokenManager {
 	/** The stored access token, when the store holds one still valid (and then also in memory). */
 	private validStored(): string | undefined {
 		const s = this.loadStore();
+		this.bindOrDetectAccountSwitch(s);
 		if (s?.accessToken && s.expiresAt - EXPIRY_SKEW_MS > Date.now()) {
 			this.mem = s;
 			return s.accessToken;

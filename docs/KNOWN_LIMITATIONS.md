@@ -37,14 +37,14 @@ until it expires or is used; the logout message says which. Before revoking, log
 the refresh lock if another session holds it, up to 80 seconds by default.
 Uninstalling PENpi does not remove the store; its output says where it is.
 
-After `/penpi logout` and `/penpi login` as a different account, running sessions switch or invalidate their in-memory access token on the next request by checking the stored token's account identity (`sub` / `clientId`); however, any Penfield connection the MCP adapter already has open keeps its existing bearer until it reconnects or its session ends.
+After `/penpi logout` and `/penpi login` as a different account, running sessions fail closed on their next request by checking the stored token's account identity (`sub` / `clientId`), clearing in-memory `<penpi-memory>` and refusing cross-account `saveContext` writes; however, any Penfield connection the MCP adapter already has open keeps its existing bearer until it reconnects or its session ends.
 
 ## Penfield credentials and the programs PENpi starts
 
 PENpi publishes the Penfield bearer in its own process environment as `PENFIELD_JWT`, where the
-embedded MCP adapter reads it for the `penfield` entry. Pi's shell strips it, and
-`PENPI_PENFIELD_API_KEY`, from the commands the agent runs. Since 0.6.1 every stdio MCP server in
-the global `mcp.json` gets both empty in its environment; a server whose own `env` names one of
+embedded MCP adapter reads it for the `penfield` entry. Pi's shell strips it, `PENPI_PENFIELD_API_KEY`,
+and `PENPI_PENFIELD_API_KEY_FILE` from the commands the agent runs. Every stdio MCP server in
+the global `mcp.json` gets all three empty in its environment; a server whose own `env` names one of
 them keeps what it names. The variables are set to an empty string, not removed: the MCP
 adapter starts a stdio server with PENpi's whole environment and lays the server's `env` over
 it, and offers no way to remove a variable (its `inheritEnv: false` would also remove `PATH`
@@ -108,11 +108,12 @@ percent of a request is dropped, the reported usage hardly changes, and an hones
 the same. Such a truncation goes unseen until a larger one follows. In E2 one was 374 of 16,441
 tokens (2.3%); on the 0.5.x corpus it made research.glm.32k.silent-messages fail C6 (lag 4). E2
 accepts such misses inside C8's band (0.02 plus the estimate error, at most 5%); outside the band,
-a truncated answer must be named. Since 0.8.0 a truncation that reads marginal (growth below half the
-append) counts when an evidence sample comes within 30 samples (ADR 0033): on the upstream v1.5.0
-corpus (`f9a263655`) that detects research.glm.32k.silent-messages at lag 2 and
-data.o200k.1m.silent-messages at lag 3. Two marginal readings alone never count, since honest
-output such as `git diff --stat` bars can read that low.
+a truncated answer must be named. On the full 96-run E2 matrix under `0.10.0`'s single local `o200k_base`
+BPE detector (ADR 0037) against corpus `dd30101cfc5b`, 94 of 96 runs pass all criteria (0 rejections,
+0 false detections, 0 unnamed answers outside the band) and two `silent-messages` runs
+(`coding.o200k.32k.silent-messages` at call 21 and `data.o200k.1m.silent-messages` at call 49) hit
+`C6 detection-lag: 4` (vs. `<= 3`) because an earlier truncation falls inside C8's band; both are
+recorded in `packages/coding-agent/test/suite/context-engine-e2/known-failures.json` until `0.11.0`.
 
 ## Silent truncation on custom proxies or models that drop earlier reasoning
 

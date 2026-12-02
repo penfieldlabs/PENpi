@@ -1,1 +1,20 @@
-[]
+[
+	{
+		"run": "coding.o200k.32k.silent-messages",
+		"path": "fallback",
+		"criterion": "C6 detection-lag",
+		"maxLag": 4,
+		"corpus": "dd30101cfc5b0609411dd80b6f93adbc14db14cf",
+		"until": "0.11.0",
+		"reason": "Single local o200k_base BPE detector (ADR 0037) detects at call 21 (lag 4 vs <= 3): call 9 is an in-band truncation (C8 ok, 0 unnamed outside band, 0 rejections, 0 false detections)."
+	},
+	{
+		"run": "data.o200k.1m.silent-messages",
+		"path": "fallback",
+		"criterion": "C6 detection-lag",
+		"maxLag": 4,
+		"corpus": "dd30101cfc5b0609411dd80b6f93adbc14db14cf",
+		"until": "0.11.0",
+		"reason": "Single local o200k_base BPE detector (ADR 0037) detects at call 49 (lag 4 vs <= 3): call 47 is an in-band truncation (C8 ok, 0 unnamed outside band, 0 rejections, 0 false detections)."
+	}
+]

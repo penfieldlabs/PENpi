@@ -339,14 +339,13 @@ export function requestShape(messages: AgentMessage[]): { keys: string[]; notice
 export function textOfContent(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
-	return (content as Block[])
-		.map((block) => {
-			if (block.type === "text") return block.text ?? "";
-			if (block.type === "thinking") return block.thinking ?? "";
-			if (block.type === "toolCall") return `${block.name}(${JSON.stringify(block.arguments)})`;
-			return "";
-		})
-		.join("\n");
+	const parts: string[] = [];
+	for (const block of content as Block[]) {
+		if (block.type === "text") parts.push(block.text ?? "");
+		else if (block.type === "thinking") parts.push(block.thinking ?? "");
+		else if (block.type === "toolCall") parts.push(`${block.name}(${JSON.stringify(block.arguments)})`);
+	}
+	return parts.join("\n");
 }
 
 // ================================================================== overflow parsing (E5)

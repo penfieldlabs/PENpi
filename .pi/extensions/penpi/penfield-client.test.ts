@@ -297,7 +297,7 @@ describe("TokenManager cross-account switch detection", () => {
 	const makeJwt = (sub: string) =>
 		`${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.sig`;
 
-	it("immediately adopts a different account written to the token store by another session", async () => {
+	it("fails closed when another session overwrites the token store with a different account", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "penpi-acct-switch-"));
 		const store = join(dir, "tokens.json");
 		const future = Date.now() + 3_600_000;
@@ -317,11 +317,13 @@ describe("TokenManager cross-account switch detection", () => {
 				tokenStorePath: store,
 			});
 			expect(await tm.getAccessToken()).toBe(tokenA);
+			expect(tm.hasNonInteractiveAuth()).toBe(true);
 			// Another session logs in as account B and overwrites the token store.
 			writeFileSync(store, JSON.stringify({ clientId: "c2", accessToken: tokenB, expiresAt: future }), {
 				mode: 0o600,
 			});
-			expect(await tm.getAccessToken()).toBe(tokenB);
+			await expect(tm.getAccessToken()).rejects.toThrow(/account changed/i);
+			expect(tm.hasNonInteractiveAuth()).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

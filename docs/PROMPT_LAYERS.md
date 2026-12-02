@@ -5,12 +5,11 @@ each: what it is, where it lives, and how to audit or configure it.
 
 ## Order the model receives
 
-1. **System message** = layer A (+ appends) + B + C + F, assembled by
+1. **System message** = layer A (+ appends) + B + C + F + **E** (`<penpi-memory>`, appended as the
+   last system-prompt section on every run via `before_agent_start`), assembled by
    `packages/coding-agent/src/core/system-prompt.ts` (`buildSystemPrompt`).
-2. **Injected context message** = layer E — PENpi's orientation, a hidden (`display:false`)
-   user message added at `session_start`, so it precedes your first prompt.
-3. **Your conversation** — user prompts, assistant turns, tool results.
-4. Tool definitions (layer D) travel with the request, not the prompt text.
+2. **Your conversation** — user prompts, assistant turns, tool results.
+3. Tool definitions (layer D) travel with the request, not the prompt text.
 
 ## The layers
 

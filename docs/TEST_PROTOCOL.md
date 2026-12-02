@@ -8,12 +8,13 @@ release and whenever an auth/hook/tool path changes, since they need external se
 ### Release gate — the exact sequence, from a clean checkout
 
 ```bash
-npm ci                 # install from the committed lockfile
-npm run build          # REQUIRED before check/test — see note
-npm run check          # biome lint/format + tsc + supply-chain checks + check:penpi (extension tsc)
-npm test               # all workspace tests, isolated (./test.sh: no keys, a temporary home)
-npm audit --omit=dev   # production advisories — must be clean
-npm audit              # including dev advisories — must be clean
+npm ci                     # install from the committed lockfile
+npm run setup:tokenizers   # once per fresh clone: installs pinned o200k + GLM-5.3-Flash test tokenizers
+npm run build              # REQUIRED before check/test — see note
+npm run check              # biome lint/format + tsc + supply-chain checks + check:penpi (extension tsc)
+npm test                   # all workspace tests, isolated (./test.sh: no keys, a temporary home)
+npm audit --omit=dev       # production advisories — must be clean
+npm audit                  # including dev advisories — must be clean
 npm audit signatures --omit=dev   # registry signatures/attestations — must verify
 ```
 

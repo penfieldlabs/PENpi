@@ -44,7 +44,8 @@ the same PR (see [CONTRIBUTING.md](../../CONTRIBUTING.md)).
 | [0030](0030-strict-config-values.md) | Validate configuration values instead of coercing them | Accepted |
 | [0031](0031-upstream-ancestry-and-patch-manifest.md) | Record upstream ancestry and list every patch against it | Accepted |
 | [0032](0032-context-engine.md) | Replace FIFO with the context engine | Accepted |
-| [0033](0033-marginal-pair.md) | A marginal sample and an evidence sample detect silent truncation together | Accepted |
-| [0034](0034-names-at-the-ratio-before-doubt.md) | Truncated answers are named at the ratio from before the first doubtful sample | Accepted |
-| [0035](0035-exact-repeat-within-the-allowance.md) | A repeat of the largest usage counts when the request was expected near it | Accepted |
-| [0036](0036-exact-token-counts.md) | Exact token counts: the model's own tokenizer, or the provider's count API | Accepted |
+| [0033](0033-marginal-pair.md) | A marginal sample and an evidence sample detect silent truncation together | Superseded by 0037 |
+| [0034](0034-names-at-the-ratio-before-doubt.md) | Truncated answers are named at the ratio from before the first doubtful sample | Superseded by 0037 |
+| [0035](0035-exact-repeat-within-the-allowance.md) | A repeat of the largest usage counts when the request was expected near it | Superseded by 0037 |
+| [0036](0036-exact-token-counts.md) | Exact token counts: the model's own tokenizer, or the provider's count API | Superseded by 0037 |
+| [0037](0037-single-bpe-and-engine-simplification.md) | Unified single-BPE token accounting and engine simplification | Accepted |

@@ -77,8 +77,7 @@ function entryText(entry: Record<string, unknown>): { role: string; text: string
 	if (typeof m.command === "string" || typeof m.output === "string") {
 		parts.push(`$ ${String(m.command ?? "")}\n${String(m.output ?? "")}`);
 	}
-	let text = parts.filter(Boolean).join("\n").trim();
-	if (!text) text = JSON.stringify(m);
+	const text = parts.filter(Boolean).join("\n").trim();
 	return { role, text, ts };
 }
 
@@ -111,10 +110,12 @@ export async function searchTranscripts(
 	// Penfield memory, which must not come back as tool output outside the fence.
 	const hidden = new Set(opts.hiddenCustomTypes ?? [BRIEFING_CUSTOM_TYPE]);
 	const limit = opts.limit ?? 10;
-	const q = query.toLowerCase();
+	const trimmedQuery = query.trim();
+	const q = trimmedQuery.toLowerCase();
 	const matches: TranscriptMatch[] = [];
 	let filesSearched = 0;
 	let truncated = false;
+	if (!q) return { matches, filesSearched, dir, truncated };
 
 	let files: string[];
 	try {
@@ -159,10 +160,10 @@ export async function searchTranscripts(
 				} catch {
 					continue;
 				}
-				// State entries (appendEntry: extension and engine state, such as the context engine's cut
-				// records with their system prompt sections) and session headers are not conversation: their text
-				// must not come back as tool output outside the fence.
-				if (entry.type === "custom" || entry.type === "session") continue;
+				// Only search conversation entries; skip session headers, state entries (custom),
+				// compaction entries (which can carry systemMessage / <penpi-memory>), usage, and metadata.
+				if (entry.type !== "message" && entry.type !== "custom_message" && entry.type !== "branch_summary")
+					continue;
 				if (entry.type === "custom_message" && hidden.has(String(entry.customType ?? ""))) continue;
 				if (entry.type === "message") {
 					const msg = entry.message as { role?: string; excludeFromContext?: boolean } | undefined;
@@ -170,9 +171,10 @@ export async function searchTranscripts(
 				}
 				const { role, text, ts } = entryText(entry);
 				// System entries are operator and harness instructions, not conversation memory.
-				if (role === "system") continue;
+				if (role === "system" || !text) continue;
 				const idx = text.toLowerCase().indexOf(q);
-				if (idx >= 0) matches.push({ file, timestamp: ts, role, snippet: makeSnippet(text, idx, query.length) });
+				if (idx >= 0)
+					matches.push({ file, timestamp: ts, role, snippet: makeSnippet(text, idx, trimmedQuery.length) });
 			}
 		} catch {
 			// unreadable file — skip

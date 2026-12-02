@@ -66,8 +66,8 @@ describe("D5: the current request's head and offset", () => {
 		const offset = Number(match![2]);
 		const entry = harness.sessionManager.getEntries().find((e) => e.id === match![1]);
 		expect(entry?.type === "message" && entry.message.role === "user").toBe(true);
-		// What context_recall reads: the message's text blocks (the image contributes an empty line).
-		const recallText = `${task}\n`;
+		// What context_recall reads: the message's text blocks (image blocks do not shift text offsets).
+		const recallText = task;
 		// The head shown is exactly the first `offset` characters of that text, and "of N" is its length.
 		expect(pin).toContain(
 			`[image: image/png]\n${recallText.slice(0, offset)}\n[characters ${offset}-${recallText.length} of ${recallText.length} are not shown here;`,

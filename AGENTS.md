@@ -11,7 +11,7 @@ Scale verification to the blast radius of your edit:
   `npx vitest run <path/to/file.test.ts>` and `npm run check:penpi` (`tsc -p .pi/extensions/penpi/tsconfig.json`)
   Keep single-file unit runs fast, portable, and offline—do not trigger full-monorepo builds or multi-thousand-case corpus sweeps during inner-loop iteration.
 - **Fast PENpi local gate (< 1–2 min):**
-  `npm run check` (Biome, pinned-deps, lockfile, `docs/UPSTREAM_PATCHES.txt`, `tsc`, `check:penpi`, browser smoke when staged) and `npm run test:penpi`. Run both on every PENpi change.
+  `npm run setup:tokenizers` (once on a fresh clone), then `npm run check` (Biome, pinned-deps, lockfile, `docs/UPSTREAM_PATCHES.txt`, `tsc`, `check:penpi`, browser smoke when staged) and `npm run test:penpi`. Run `check` and `test:penpi` on every PENpi change.
 - **Full monorepo suite (before merge when `packages/**` or shared config changes, and in CI):**
   `npm test`
 - **Live API, OAuth & eval suites (strictly opt-in):**

@@ -147,7 +147,7 @@ export function penfieldServerEntry(cfg: PenfieldConfig, opts: EnsureMcpOptions 
  * server's own `env` over it (server-manager.ts resolveEnv), so every stdio server got them; Pi's shell already strips
  * both (utils/shell.ts getShellEnv). A server whose own `env` names one keeps what it names.
  */
-export const STDIO_BLANKED_ENV = [JWT_ENV, "PENPI_PENFIELD_API_KEY"] as const;
+export const STDIO_BLANKED_ENV = [JWT_ENV, "PENPI_PENFIELD_API_KEY", "PENPI_PENFIELD_API_KEY_FILE"] as const;
 
 function withServerDefaults(entry: unknown): unknown {
 	if (!isRecord(entry)) return entry;

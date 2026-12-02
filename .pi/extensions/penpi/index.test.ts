@@ -1117,7 +1117,11 @@ describe("embedded adapter (ADR 0026)", () => {
 		expect(installed[0].config).toEqual({
 			mcpServers: {
 				// 0.6.1: a stdio server gets PENpi's Penfield credentials empty.
-				search: { ...PENPI_SERVER_DEFAULTS, command: "ddg", env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "" } },
+				search: {
+					...PENPI_SERVER_DEFAULTS,
+					command: "ddg",
+					env: { PENFIELD_JWT: "", PENPI_PENFIELD_API_KEY: "", PENPI_PENFIELD_API_KEY_FILE: "" },
+				},
 				penfield: {
 					url: "https://mcp.penfield.app/",
 					auth: "bearer",

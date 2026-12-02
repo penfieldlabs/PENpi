@@ -42,6 +42,7 @@ import { installPenpiEngine } from "./engine/entry.ts";
 import type { EngineHandle } from "./engine/index.ts";
 import { type AdapterConfig, buildAdapterConfig, ensurePenfieldMcpEntry, JWT_ENV } from "./mcp-config.ts";
 import {
+	ACCOUNT_CHANGED,
 	LOGIN_REQUIRED,
 	logoutStoredLogin,
 	PenfieldClient,
@@ -459,8 +460,17 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				return;
 			}
 			if (sub === "logout") {
-				// revoke the stored login at Penfield, remove it here, and clear this session's bearer.
+				// revoke the stored login at Penfield, remove it here, and clear this session's bearer and memory.
 				const cfg = resolvePenfield();
+				refreshGeneration++;
+				orientation = undefined;
+				memoryRaw = undefined;
+				queuedKey = undefined;
+				status.orientedAt = undefined;
+				noLogin = true;
+				orientFailed = false;
+				healed = false;
+				engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
 				await client?.disconnect();
 				client = undefined;
 				if (cfg.authMode === "deviceCode") ctx.ui.notify("PENpi: logging out of Penfield…", "info");
@@ -579,6 +589,12 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			if (!params.query.trim()) {
+				return {
+					content: [{ type: "text", text: "Provide a non-empty search query for search_transcript." }],
+					details: {},
+				};
+			}
 			// the folder Pi itself writes this project's sessions to (sessionDir, --session-dir,
 			// PI_CODING_AGENT_SESSION_DIR), not one rebuilt from the cwd; an in-memory session has none.
 			const own = sessionDirForCwd(ctx.cwd);
@@ -622,9 +638,10 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		refreshSharedToken();
 	});
 
-	// The orientation briefing as a system prompt section (see `orientation`). Raw mode never sets it.
+	// The orientation briefing as a system prompt section (see `orientation`). Raw mode or logout clears it.
 	pi.on("before_agent_start", (event) => {
 		if (orientation !== undefined) event.systemPromptOptions.sections[BRIEFING_SECTION] = orientation;
+		else delete event.systemPromptOptions.sections[BRIEFING_SECTION];
 	});
 
 	// Refresh Penfield memory after a run when memory was mutated, recovery/healing is needed,
@@ -1035,9 +1052,19 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				process.env[JWT_ENV] = t;
 			})
 			.catch((err) => {
-				// logged out (here or in another session): the adapter must not reconnect with the old
-				// bearer. Any other failure keeps the previous token; the next call retries.
-				if ((err as Error)?.message === LOGIN_REQUIRED) delete process.env[JWT_ENV];
+				// Logged out or switched accounts in another session: drop the old bearer and clear in-memory
+				// Penfield state so the session cannot keep injecting or writing across accounts.
+				const message = (err as Error)?.message;
+				if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
+					delete process.env[JWT_ENV];
+					refreshGeneration++;
+					orientation = undefined;
+					memoryRaw = undefined;
+					queuedKey = undefined;
+					status.orientedAt = undefined;
+					noLogin = true;
+					engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
+				}
 			});
 	}
 }
