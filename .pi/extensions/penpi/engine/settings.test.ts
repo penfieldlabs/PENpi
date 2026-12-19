@@ -184,4 +184,11 @@ describe("engine settings (penpi block)", () => {
 			warnings: ['ignoring penpi.silentDetection="strict": "auto" or "off"'],
 		});
 	});
+
+	it("rejects zero for pinUserMessages.capFraction and capMaxTokens (no uncapped verbatim bypass)", () => {
+		const r = read({ pinUserMessages: { capFraction: 0, capMaxTokens: 0 } });
+		expect(r.options.pinUserMessages).toEqual({});
+		expect(r.warnings.some((w) => /capFraction/.test(w))).toBe(true);
+		expect(r.warnings.some((w) => /capMaxTokens/.test(w))).toBe(true);
+	});
 });

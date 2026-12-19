@@ -452,30 +452,16 @@ export function installPlanner(core: EngineCore): void {
 		};
 	}
 
-	/** Whether any currently uncapped cappable item in `idx` now exceeds `maxUnit` at `ratio` and can be capped. */
-	function hasNewOversizedUnit(idx: WindowIndex, maxUnit: number, ratio: number): boolean {
-		for (const item of idx.items) {
-			if (st.decisions.has(item.entryId) || !cappable(item.message)) continue;
-			if (item.tokens * ratio <= maxUnit) continue;
-			if (decideCap(item.message, maxUnit, ratio, opts.defaultImageTokens)) return true;
-		}
-		return false;
-	}
-
 	/** Bring the index up to the current leaf by walking only the new entries. */
 	function updateIndex(ctx: ExtensionContext, limits: Limits, ratio: number): WindowIndex {
 		const rebuild = () => {
 			st.index = rebuildIndex(ctx, limits, ratio);
 			return st.index;
 		};
-		if (
-			!st.index ||
-			st.index.targetKey !== st.targetKey ||
-			limits.maxUnit < st.index.maxUnit ||
-			hasNewOversizedUnit(st.index, limits.maxUnit, ratio)
-		) {
-			return rebuild();
-		}
+		// Rebuild when maxUnit shrinks (e.g., learned smaller window on overflow or model switch) so previously
+		// uncapped units are re-evaluated. Do not rebuild on calibration ratio drift on a fixed model: retroactively
+		// capping already-sent prefix items mid-window shrinks the wire prompt in place without cutting (D25).
+		if (!st.index || st.index.targetKey !== st.targetKey || limits.maxUnit < st.index.maxUnit) return rebuild();
 		if (limits.maxUnit > st.index.maxUnit) st.index.maxUnit = limits.maxUnit;
 		const leaf = ctx.sessionManager.getLeafId();
 		if (leaf === st.index.leafId) return st.index;
