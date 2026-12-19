@@ -1,9 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PenfieldConfig } from "./config.ts";
-import { assertTrustedEndpoint, PENPI_VERSION, PenfieldClient, TokenManager, withTimeout } from "./penfield-client.ts";
+import {
+	assertTrustedEndpoint,
+	logoutStoredLogin,
+	PENPI_VERSION,
+	PenfieldClient,
+	TokenManager,
+	withTimeout,
+} from "./penfield-client.ts";
 
 // Mock the MCP SDK so connect()/callTool() can be tested without a live server.
 const sdkState = vi.hoisted(() => ({
@@ -324,6 +331,209 @@ describe("TokenManager cross-account switch detection", () => {
 			});
 			await expect(tm.getAccessToken()).rejects.toThrow(/account changed/i);
 			expect(tm.hasNonInteractiveAuth()).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("non-login refresh persist refuses to overwrite a fresh Account B token store on disk", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-persist-race-"));
+		const store = join(dir, "tokens.json");
+		const tokenA = makeJwt("user-account-a");
+		const tokenARefreshed = makeJwt("user-account-a");
+		const tokenB = makeJwt("user-account-b");
+		const future = Date.now() + 3_600_000;
+		try {
+			// Seed expired access token + refresh token for Account A.
+			writeFileSync(
+				store,
+				JSON.stringify({
+					clientId: "c1",
+					accessToken: tokenA,
+					refreshToken: "rt-a",
+					expiresAt: Date.now() - 10_000,
+				}),
+				{ mode: 0o600 },
+			);
+			const tm = new TokenManager({
+				env: "prod",
+				apiBase: "https://api.penfield.app",
+				mcpUrl: "https://mcp.penfield.app/mcp",
+				authBase: "https://auth.penfield.app",
+				authMode: "deviceCode",
+				scope: "openid",
+				tokenStorePath: store,
+			});
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (url: unknown) => {
+					const u = String(url);
+					if (u.includes("oauth-protected-resource")) {
+						return { ok: true, json: async () => ({ authorization_servers: ["https://auth.penfield.app"] }) };
+					}
+					if (u.includes("oauth-authorization-server")) {
+						return {
+							ok: true,
+							json: async () => ({
+								token_endpoint: "https://auth.penfield.app/oauth/token",
+								device_authorization_endpoint: "https://auth.penfield.app/oauth/device",
+							}),
+						};
+					}
+					// While Account A's refresh is in flight, another session logs in as Account B on disk.
+					writeFileSync(
+						store,
+						JSON.stringify({
+							clientId: "c2",
+							accessToken: tokenB,
+							refreshToken: "rt-b",
+							expiresAt: future,
+						}),
+						{ mode: 0o600 },
+					);
+					return {
+						ok: true,
+						json: async () => ({
+							access_token: tokenARefreshed,
+							refresh_token: "rt-a-2",
+							expires_in: 3600,
+						}),
+					};
+				}),
+			);
+			await expect(tm.getAccessToken()).rejects.toThrow(/account changed/i);
+			// Disk store must still hold Account B's tokens untouched.
+			const onDisk = JSON.parse(readFileSync(store, "utf8"));
+			expect(onDisk.clientId).toBe("c2");
+			expect(onDisk.accessToken).toBe(tokenB);
+			expect(onDisk.refreshToken).toBe("rt-b");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("pollForToken acquires the refresh lock before persisting a new login", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-login-lock-"));
+		const store = join(dir, "tokens.json");
+		const lockPath = `${store}.lock`;
+		const tokenNew = makeJwt("user-new");
+		try {
+			// Hold a live lock for this process so pollForToken() must wait until it is released.
+			writeFileSync(lockPath, String(process.pid), { mode: 0o600, flag: "wx" });
+			const tm = new TokenManager({
+				env: "prod",
+				apiBase: "https://api.penfield.app",
+				mcpUrl: "https://mcp.penfield.app/mcp",
+				authBase: "https://auth.penfield.app",
+				authMode: "deviceCode",
+				scope: "openid",
+				clientId: "cid-login",
+				tokenStorePath: store,
+			});
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (url: unknown) => {
+					const u = String(url);
+					if (u.includes("oauth-protected-resource")) {
+						return { ok: true, json: async () => ({ authorization_servers: ["https://auth.penfield.app"] }) };
+					}
+					if (u.includes("oauth-authorization-server")) {
+						return {
+							ok: true,
+							json: async () => ({
+								token_endpoint: "https://auth.penfield.app/oauth/token",
+								device_authorization_endpoint: "https://auth.penfield.app/oauth/device",
+							}),
+						};
+					}
+					if (u.includes("/device")) {
+						return {
+							ok: true,
+							json: async () => ({
+								device_code: "dev-1",
+								user_code: "ABCD-1234",
+								verification_uri: "https://auth.penfield.app/verify",
+								expires_in: 60,
+								interval: 0.01,
+							}),
+						};
+					}
+					return {
+						ok: true,
+						json: async () => ({
+							access_token: tokenNew,
+							refresh_token: "rt-new",
+							expires_in: 3600,
+						}),
+					};
+				}),
+			);
+			const loginPromise = tm.login();
+			// Wait past the poll interval while still holding the lock: store must NOT exist yet.
+			await new Promise((r) => setTimeout(r, 120));
+			expect(existsSync(store)).toBe(false);
+			// Release the lock: login must now finish and persist the store.
+			rmSync(lockPath, { force: true });
+			expect(await loginPromise).toBe(tokenNew);
+			expect(JSON.parse(readFileSync(store, "utf8")).accessToken).toBe(tokenNew);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("treats sub or clientId disappearance as ACCOUNT_CHANGED", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-sub-drop-"));
+		const store = join(dir, "tokens.json");
+		const future = Date.now() + 3_600_000;
+		const tokenA = makeJwt("user-account-a");
+		try {
+			writeFileSync(store, JSON.stringify({ clientId: "c1", accessToken: tokenA, expiresAt: future }), {
+				mode: 0o600,
+			});
+			const tm = new TokenManager({
+				env: "prod",
+				apiBase: "https://api.penfield.app",
+				mcpUrl: "https://mcp.penfield.app/mcp",
+				authBase: "https://auth.penfield.app",
+				authMode: "deviceCode",
+				scope: "openid",
+				tokenStorePath: store,
+			});
+			expect(await tm.getAccessToken()).toBe(tokenA);
+			// Replace with an opaque (non-JWT) access token lacking `sub` and `clientId`.
+			writeFileSync(store, JSON.stringify({ accessToken: "opaque-token", expiresAt: future }), { mode: 0o600 });
+			await expect(tm.getAccessToken()).rejects.toThrow(/account changed/i);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("logoutStoredLogin removes a symbolic-link token file without reading or revoking its target", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-logout-symlink-"));
+		const target = join(dir, "secret.json");
+		const link = join(dir, "tokens.json");
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			writeFileSync(
+				target,
+				JSON.stringify({ clientId: "c1", accessToken: "secret-tok", refreshToken: "secret-rt" }),
+				{ mode: 0o600 },
+			);
+			symlinkSync(target, link);
+			const res = await logoutStoredLogin({
+				env: "prod",
+				apiBase: "https://api.penfield.app",
+				mcpUrl: "https://mcp.penfield.app/mcp",
+				authBase: "https://auth.penfield.app",
+				authMode: "deviceCode",
+				scope: "openid",
+				tokenStorePath: link,
+			});
+			expect(res).toEqual({ existed: true, revocation: { kind: "nothing" } });
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(existsSync(link)).toBe(false);
+			expect(existsSync(target)).toBe(true);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

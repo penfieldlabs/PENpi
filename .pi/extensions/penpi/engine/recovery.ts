@@ -136,6 +136,7 @@ export const GENERIC_OUTPUT_LIMIT =
 	/\b(?:max_tokens|max_completion_tokens|max_output_tokens|maxOutputTokens|max_new_tokens|max(?:imum)? tokens)\b[^.\n]{0,60}\b(?:too large|exceeds?|above|greater than|not less or equal|is limited)/i;
 
 export const MENTIONS_INPUT = /context|input|prompt/i;
+export const MENTIONS_THINKING = /thinking|budget_tokens|thinking_budget/i;
 
 /**
  * Pi 1.4's new HTTP 413 rule (overflow.ts, 73f8de80b): any provider's 413 counts as a context overflow, matched on
@@ -203,7 +204,7 @@ export function classifyProviderError(errorMessage: string | undefined, provider
 	) {
 		return { class: "context-overflow", rule: "context overflow", contextLimit: limit, input: requested };
 	}
-	if (GENERIC_OUTPUT_LIMIT.test(text) && !MENTIONS_INPUT.test(text)) {
+	if (GENERIC_OUTPUT_LIMIT.test(text) && !MENTIONS_INPUT.test(text) && !MENTIONS_THINKING.test(text)) {
 		return { class: "output-limit", rule: "output limit without numbers" };
 	}
 	return { class: "unknown", rule: "no rule" };
@@ -507,6 +508,7 @@ export function installRecovery(core: EngineCore): void {
 	pi.on("agent_settled", () => {
 		// Every input of the run has become a message (or was handled); nothing stale is matched later.
 		st.pendingInputs = [];
+		st.overflowRetries = 0;
 		st.lengthContinuations = 0;
 		st.hintedThisRun = false;
 		st.outputRetries = 0;

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
+import { randomBytes } from "node:crypto";
 import {
 	chmodSync,
-	existsSync,
 	lstatSync,
 	mkdirSync,
 	readFileSync,
@@ -50,8 +50,14 @@ function withoutStockAdapter(packages) {
 }
 
 function readSettings() {
-	if (!existsSync(settingsPath)) return { exists: false, value: {} };
-	if (lstatSync(settingsPath).isSymbolicLink()) {
+	let stat;
+	try {
+		stat = lstatSync(settingsPath);
+	} catch (error) {
+		if (error?.code === "ENOENT") return { exists: false, value: {} };
+		throw error;
+	}
+	if (stat.isSymbolicLink()) {
 		throw new Error(`refusing to read or replace symbolic-link settings file: ${settingsPath}`);
 	}
 
@@ -81,13 +87,20 @@ function readSettings() {
 function writeSettings(value, existed) {
 	mkdirSync(dirname(settingsPath), { recursive: true });
 	const mode = existed ? statSync(settingsPath).mode & 0o777 : 0o600;
-	const tmp = `${settingsPath}.penpi-${process.pid}-${Date.now()}.tmp`;
+	const tmp = `${settingsPath}.penpi-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}.tmp`;
+	let created = false;
 	try {
 		writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode, flag: "wx" });
+		created = true;
 		renameSync(tmp, settingsPath);
+		created = false;
 		chmodSync(settingsPath, mode);
 	} finally {
-		if (existsSync(tmp)) unlinkSync(tmp);
+		if (created) {
+			try {
+				unlinkSync(tmp);
+			} catch {}
+		}
 	}
 }
 

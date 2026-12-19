@@ -62,10 +62,15 @@ validate_block() {
 # Remove our already-validated managed block in place (preserves symlinks and permissions).
 remove_block() {
   [ "$(managed_block_state "$1")" = valid ] || return 0
-  tmp="$(mktemp)"
-  awk -v b="$BEGIN" -v e="$END" '$0==b{s=1} s==0{print} $0==e{s=0}' "$1" >"$tmp"
-  cat "$tmp" >"$1"
-  rm -f "$tmp"
+  local tmp=""
+  tmp="$(mktemp)" || return 1
+  if awk -v b="$BEGIN" -v e="$END" '$0==b{s=1} s==0{print} $0==e{s=0}' "$1" >"$tmp" && cat "$tmp" >"$1"; then
+    rm -f "$tmp"
+  else
+    local rc=$?
+    rm -f "$tmp"
+    return "$rc"
+  fi
 }
 
 # A managed marker must start on its own line. Shell rc files are allowed to end

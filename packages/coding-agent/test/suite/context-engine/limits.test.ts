@@ -167,8 +167,22 @@ describe("context engine: effective limits", () => {
 		expect(tight.max_tokens).toBe(700);
 		expect(tight.thinking).toBeUndefined();
 
-		// When allowed > 1024 (floor(0.5 * 2500) = 1250), thinking stays enabled with budget_tokens < max_tokens
-		const roomyModel = { id: "claude-sonnet-4-6", provider: "anthropic", contextWindow: 2_500, maxTokens: 4_000 };
+		// When allowed < 2048 (floor(0.5 * 2500) = 1250), thinking is dropped instead of starving visible output to 1 token
+		const tightRoomModel = { id: "claude-sonnet-4-6", provider: "anthropic", contextWindow: 2_500, maxTokens: 4_000 };
+		const tightRoomCtx = {
+			model: tightRoomModel,
+			modelRegistry: { find: () => tightRoomModel },
+			sessionManager: { getBranch: () => [] },
+		};
+		const starved = beforeReq!(
+			{ payload: { max_tokens: 4_000, thinking: { type: "enabled", budget_tokens: 3_000 } } },
+			tightRoomCtx,
+		) as Record<string, unknown>;
+		expect(starved.max_tokens).toBe(1250);
+		expect(starved.thinking).toBeUndefined();
+
+		// When allowed >= 2048 (implausible maxTokens -> floor(0.5 * 6000) = 3000), thinking stays enabled reserving 1,024 tokens of output headroom
+		const roomyModel = { id: "claude-sonnet-4-6", provider: "anthropic", contextWindow: 6_000, maxTokens: 5_000 };
 		const roomyCtx = {
 			model: roomyModel,
 			modelRegistry: { find: () => roomyModel },
@@ -178,8 +192,8 @@ describe("context engine: effective limits", () => {
 			{ payload: { max_tokens: 4_000, thinking: { type: "enabled", budget_tokens: 3_000 } } },
 			roomyCtx,
 		) as { max_tokens: number; thinking: { budget_tokens: number } };
-		expect(roomy.max_tokens).toBe(1250);
-		expect(roomy.thinking.budget_tokens).toBe(1249);
-		expect(roomy.thinking.budget_tokens).toBeLessThan(roomy.max_tokens);
+		expect(roomy.max_tokens).toBe(3000);
+		expect(roomy.thinking.budget_tokens).toBe(1976);
+		expect(roomy.max_tokens - roomy.thinking.budget_tokens).toBeGreaterThanOrEqual(1024);
 	});
 });

@@ -289,7 +289,6 @@ function messageTokensWith(
 				if (section) tokens += count(section);
 			}
 			if (m.toolsAdded) tokens += count(JSON.stringify(m.toolsAdded));
-			if (m.toolsRemoved) tokens += count(JSON.stringify(m.toolsRemoved));
 			break;
 		}
 		case "toolResult":

@@ -213,10 +213,13 @@ function pinSettings(
 	for (const [key, entry] of Object.entries(value)) {
 		switch (key) {
 			case "capFraction":
-				if (typeof entry === "number" && entry >= 0 && entry <= 1) out.capFraction = entry;
-				else warn(`ignoring ${label(name(key))}: a fraction from 0 to 1`);
+				if (typeof entry === "number" && entry > 0 && entry <= 1) out.capFraction = entry;
+				else warn(`ignoring ${label(name(key))}: a fraction above 0 up to 1`);
 				break;
 			case "capMaxTokens":
+				if (typeof entry === "number" && Number.isFinite(entry) && entry > 0) out[key] = entry;
+				else warn(`ignoring ${label(name(key))}: not a positive number`);
+				break;
 			case "protectFirst":
 			case "longMessageChars":
 				if (isCount(entry)) out[key] = entry;

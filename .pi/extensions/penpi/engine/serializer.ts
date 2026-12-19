@@ -327,8 +327,10 @@ export function serializedParts(
 				else openaiThinking += textTokens(thinking);
 				continue;
 			}
-			// anthropic-messages and bedrock: sent as thinking when signed, else as text.
-			reasoning += textTokens(thinking);
+			// anthropic-messages and bedrock: sent as thinking when signed, else as plain text (tracked in asText
+			// so replayedReasoning="ignored" still counts it and replay checks never treat it as provider-stripped).
+			if (signed) reasoning += textTokens(thinking);
+			else thinkingAsText += textTokens(thinking);
 			kept++;
 		}
 	}
@@ -343,7 +345,11 @@ export function serializedParts(
 		};
 	}
 	if (kept === 0) return { tokens: 0, reasoning: 0 };
-	return { tokens: 4 + text + tools + reasoning, reasoning };
+	return {
+		tokens: 4 + text + tools + reasoning + thinkingAsText,
+		reasoning: reasoning + thinkingAsText,
+		...(thinkingAsText > 0 ? { asText: thinkingAsText } : {}),
+	};
 }
 
 export function installSerializer(core: EngineCore): void {

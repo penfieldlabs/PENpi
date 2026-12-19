@@ -57,16 +57,8 @@
  * The mcp.json is generated for the selected environment at runtime and is
  * git-ignored — nothing environment-specific is committed.
  */
-import {
-	chmodSync,
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	unlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { PenfieldConfig } from "./config.ts";
@@ -294,13 +286,20 @@ export function ensurePenfieldMcpEntry(cfg: PenfieldConfig, opts: EnsureMcpOptio
 	mkdirSync(dirname(path), { recursive: true });
 	// Write via tmp + rename so a concurrent session never observes a half-written
 	// file (truncate-then-write would hand it a parse error mid-update).
-	const tmp = `${path}.penpi-${process.pid}-${Date.now()}.tmp`;
+	const tmp = `${path}.penpi-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}.tmp`;
+	let created = false;
 	try {
 		writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { encoding: "utf8", mode: existingMode, flag: "wx" });
+		created = true;
 		renameSync(tmp, path);
+		created = false;
 		chmodSync(path, existingMode);
 	} finally {
-		if (existsSync(tmp)) unlinkSync(tmp);
+		if (created) {
+			try {
+				unlinkSync(tmp);
+			} catch {}
+		}
 	}
 	return path;
 }
