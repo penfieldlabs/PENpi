@@ -178,6 +178,47 @@ function resolveApiKey(settings: PenpiSettings): string | undefined {
 }
 
 /**
+ * Strict fail-closed parser for `PENPI_PENFIELD_MCP_LOOPBACK_URL` (benchmark/test UDS loopback bridge).
+ * Requires literal `http://127.0.0.1:<port>[/...]` or `http://[::1]:<port>[/...]`, explicit port 1..65535,
+ * no credentials, no query string, and no fragment.
+ */
+const LOOPBACK_MCP_AUTHORITY_RE = /^http:\/\/(?:\[::1\]|127\.0\.0\.1):([1-9]\d{0,4})(?:\/|$)/;
+
+export function parseLoopbackMcpUrl(raw: string): string {
+	const trimmed = raw.trim();
+	if (trimmed.includes("?") || trimmed.includes("#")) {
+		throw new Error(`PENpi: invalid PENPI_PENFIELD_MCP_LOOPBACK_URL (query/fragment forbidden): ${trimmed}`);
+	}
+	const match = LOOPBACK_MCP_AUTHORITY_RE.exec(trimmed);
+	if (!match) {
+		throw new Error(
+			`PENpi: invalid PENPI_PENFIELD_MCP_LOOPBACK_URL (must be http://127.0.0.1:<port>[/...] or http://[::1]:<port>[/...]): ${trimmed}`,
+		);
+	}
+	const port = Number(match[1]);
+	if (!Number.isInteger(port) || port < 1 || port > 65535) {
+		throw new Error(`PENpi: invalid PENPI_PENFIELD_MCP_LOOPBACK_URL port (${match[1]}): ${trimmed}`);
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new Error(`PENpi: invalid PENPI_PENFIELD_MCP_LOOPBACK_URL: ${trimmed}`);
+	}
+	if (
+		parsed.protocol !== "http:" ||
+		(parsed.hostname !== "127.0.0.1" && parsed.hostname !== "[::1]") ||
+		parsed.username !== "" ||
+		parsed.password !== "" ||
+		parsed.search !== "" ||
+		parsed.hash !== ""
+	) {
+		throw new Error(`PENpi: invalid PENPI_PENFIELD_MCP_LOOPBACK_URL: ${trimmed}`);
+	}
+	return parsed.toString();
+}
+
+/**
  * Resolve Penfield configuration. Production is the default.
  */
 export function resolvePenfieldConfig(
@@ -187,6 +228,8 @@ export function resolvePenfieldConfig(
 	const envRaw = envOverride?.trim() || process.env.PENPI_PENFIELD_ENV?.trim() || settings.penfield?.env?.trim();
 	const env: PenfieldEnv = envRaw === "dev" ? "dev" : "prod";
 	const apiKey = resolveApiKey(settings);
+	const loopbackRaw = envValue("PENPI_PENFIELD_MCP_LOOPBACK_URL");
+	const mcpUrl = loopbackRaw ? parseLoopbackMcpUrl(loopbackRaw) : `${hostFor(env, "mcp")}/`;
 	const tokenStorePath = expandHome(
 		process.env.PENPI_PENFIELD_TOKEN_STORE?.trim() ||
 			settings.penfield?.tokenStore?.trim() ||
@@ -194,7 +237,7 @@ export function resolvePenfieldConfig(
 	);
 	return {
 		env,
-		mcpUrl: `${hostFor(env, "mcp")}/`,
+		mcpUrl,
 		apiBase: hostFor(env, "api"),
 		authBase: hostFor(env, "auth"),
 		authMode: apiKey ? "apiKey" : "deviceCode",

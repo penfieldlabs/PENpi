@@ -79,8 +79,11 @@ e2-corpus: dd30101cfc5b0609411dd80b6f93adbc14db14cf e917a3cbd38a1bd6ae8bb72a99be
 .pi/extensions/penpi/penfield-client.ts	PENpi extension
 .pi/extensions/penpi/penfield-credentials.test.ts	PENpi extension
 .pi/extensions/penpi/penfield-refresh-processes.test.ts	PENpi extension
+.pi/extensions/penpi/t1t3-only.test.ts	PENpi extension
+.pi/extensions/penpi/t1t3-only.ts	PENpi extension: Tier 1 context engine + Tier 3 transcript search entrypoint
 .pi/extensions/penpi/transcript-search.test.ts	PENpi extension
 .pi/extensions/penpi/transcript-search.ts	PENpi extension
+.pi/extensions/penpi/transcript-tool.ts	PENpi extension
 .pi/extensions/penpi/tsconfig.json	PENpi extension
 .pi/extensions/penpi/vitest.config.ts	PENpi extension: its tests load Pi from source
 .pi/settings.json	PENpi project defaults (compaction off)
@@ -212,6 +215,7 @@ packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts	upstream 
 packages/coding-agent/test/args.test.ts	tests hidden extension CLI flags
 packages/coding-agent/test/package-manager.test.ts	tests exact pins for managed installs
 packages/coding-agent/test/penpi-builtin-mcp-disabled.test.ts	PENpi test against the real session
+packages/coding-agent/test/penpi-client-identity.test.ts	PENpi test: getGoogleAiUltraClient() opt-in fork policy
 packages/coding-agent/test/penpi-http-proxy-held-connect.test.ts	PENpi test: a held proxy CONNECT does not block a request to another host
 packages/coding-agent/test/penpi-print-mode-continuation.test.ts	PENpi test against the real session
 packages/coding-agent/test/penpi-shell-env.test.ts	PENpi test against the real session

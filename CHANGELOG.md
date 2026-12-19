@@ -9,6 +9,17 @@ open-source benchmark (with `0.10.0` study tarballs published alongside the repo
 entries below marked *unpublished* reflect earlier release gates whose archival tarballs are not
 hosted publicly.
 
+## [0.11.1] — 2026-12-19
+
+### Added
+- **Official Tier 1+3 entrypoint (`.pi/extensions/penpi/t1t3-only.ts`):** installs PENpi's context engine alongside a Penfield-neutral `search_transcript` tool (extracted into shared `transcript-tool.ts`) with zero Penfield client, MCP adapter, or orientation hooks.
+- **Loopback-only MCP endpoint override (`PENPI_PENFIELD_MCP_LOOPBACK_URL`):** fail-closed env override accepting only explicit `http://127.0.0.1:<port>[/...]` or `http://[::1]:<port>[/...]` URLs (no DNS names, no `0.0.0.0`, no credentials, no query/fragment) for isolated loopback UDS test bridges; routes both `PenfieldClient` and the embedded MCP adapter while keeping OAuth discovery origins strictly HTTPS-only.
+- **Unit coverage for `getGoogleAiUltraClient()`:** added `packages/coding-agent/test/penpi-client-identity.test.ts` covering unset, partial, whitespace-only, and trimmed opt-in env vars.
+
+### Fixed
+- **Suppressed noisy unauthenticated 401 MCP probe on startup:** when launching without stored Penfield credentials or with an expired non-refreshable login (and, in `eager`/`keep-alive` lifecycle modes, with an invalid/revoked login), PENpi omits `penfield` from the embedded MCP adapter's startup config so `pi-mcp-adapter` no longer emits a 401 `Failed to connect to penfield` error banner alongside PENpi's clean unauthenticated warning; `/penpi login` reloads the extension and activates all Penfield MCP tools in the same session.
+- **Preserved `--penpi-raw` across transient startup failures:** guarded `agent_end` with `shouldInject()` so a transient startup connect error in raw diagnostic mode can never later heal and queue `<penpi-memory>` at the next cut.
+
 ## [0.11.0] — 2026-12-19
 
 ### Changed

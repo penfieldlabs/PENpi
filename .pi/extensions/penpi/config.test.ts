@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveMcpLifecycle, resolvePenfieldConfig, resolvePenpiConfig } from "./config.ts";
+import { parseLoopbackMcpUrl, resolveMcpLifecycle, resolvePenfieldConfig, resolvePenpiConfig } from "./config.ts";
 
 function clearPenpiEnv() {
 	for (const k of Object.keys(process.env)) if (k.startsWith("PENPI_")) delete process.env[k];
@@ -275,5 +275,51 @@ describe("value parsing (briefing item 9)", () => {
 		} finally {
 			spy.mockRestore();
 		}
+	});
+});
+
+describe("PENPI_PENFIELD_MCP_LOOPBACK_URL (strict loopback-only override)", () => {
+	it("preserves normal Penfield URLs when unset or blank", () => {
+		delete process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL;
+		expect(resolvePenfieldConfig({}).mcpUrl).toBe("https://mcp.penfield.app/");
+		process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL = "   ";
+		expect(resolvePenfieldConfig({}, "dev").mcpUrl).toBe("https://mcp-dev.penfield.app/");
+	});
+
+	it("accepts valid http://127.0.0.1:<port> and http://[::1]:<port> loopback URLs", () => {
+		process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL = "http://127.0.0.1:18081/mcp";
+		const ipv4 = resolvePenfieldConfig({});
+		expect(ipv4.mcpUrl).toBe("http://127.0.0.1:18081/mcp");
+		expect(ipv4.authBase).toBe("https://auth.penfield.app");
+		expect(ipv4.apiBase).toBe("https://api.penfield.app");
+
+		process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL = "  http://[::1]:18081/mcp  ";
+		expect(resolvePenfieldConfig({}).mcpUrl).toBe("http://[::1]:18081/mcp");
+
+		expect(parseLoopbackMcpUrl("http://127.0.0.1:80/mcp")).toBe("http://127.0.0.1/mcp");
+		expect(parseLoopbackMcpUrl("http://127.0.0.1:65535")).toBe("http://127.0.0.1:65535/");
+	});
+
+	it.each([
+		["localhost DNS", "http://localhost:18081/mcp"],
+		["0.0.0.0 wildcard", "http://0.0.0.0:18081/mcp"],
+		["https scheme", "https://127.0.0.1:18081/mcp"],
+		["remote host", "http://example.com:18081/mcp"],
+		["other loopback IPv4", "http://127.0.0.2:18081/mcp"],
+		["shorthand IPv4", "http://127.1:18081/mcp"],
+		["decimal IPv4", "http://2130706433:18081/mcp"],
+		["missing port", "http://127.0.0.1/mcp"],
+		["missing IPv6 port", "http://[::1]/mcp"],
+		["port zero", "http://127.0.0.1:0/mcp"],
+		["port > 65535", "http://127.0.0.1:65536/mcp"],
+		["leading-zero port", "http://127.0.0.1:08080/mcp"],
+		["embedded credentials", "http://user:pass@127.0.0.1:18081/mcp"],
+		["query string", "http://127.0.0.1:18081/mcp?token=abc"],
+		["empty query mark", "http://127.0.0.1:18081/mcp?"],
+		["fragment", "http://127.0.0.1:18081/mcp#section"],
+		["not a URL", "not-a-url"],
+	])("fails closed on invalid loopback URL (%s)", (_label, invalid) => {
+		process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL = invalid;
+		expect(() => resolvePenfieldConfig({})).toThrow(/PENPI_PENFIELD_MCP_LOOPBACK_URL/);
 	});
 });

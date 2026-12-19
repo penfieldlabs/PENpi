@@ -29,15 +29,8 @@ import { fileURLToPath } from "node:url";
 import { getCurrentSystemMessage, type Message } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import type { PenfieldConfig } from "./config.ts";
-import {
-	BRIEFING_CUSTOM_TYPE,
-	BRIEFING_SECTION,
-	resolveMcpLifecycle,
-	resolvePenfieldConfig,
-	resolvePenpiConfig,
-} from "./config.ts";
+import { BRIEFING_SECTION, resolveMcpLifecycle, resolvePenfieldConfig, resolvePenpiConfig } from "./config.ts";
 import { installPenpiEngine } from "./engine/entry.ts";
 import type { EngineHandle } from "./engine/index.ts";
 import { type AdapterConfig, buildAdapterConfig, ensurePenfieldMcpEntry, JWT_ENV } from "./mcp-config.ts";
@@ -50,7 +43,7 @@ import {
 	type ToolResult,
 	tokenSubject,
 } from "./penfield-client.ts";
-import { searchTranscripts, sessionDirForCwd } from "./transcript-search.ts";
+import { registerSearchTranscript } from "./transcript-tool.ts";
 
 const STATE_CUSTOM_TYPE = "penpi-state";
 
@@ -595,66 +588,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	});
 
 	// Tier 3: search this project's past session transcripts (verbatim JSONL logs).
-	pi.registerTool({
-		name: "search_transcript",
-		label: "Search Transcript",
-		description:
-			"Search the verbatim transcripts of this project's Pi sessions (every session log, earlier sessions included) for text. " +
-			"Use it for something said in an EARLIER session, or when Penfield recall/search comes up empty. " +
-			"For what left your view in THIS session, use context_search (and context_recall to read it). Read-only.",
-		promptSnippet: "search the transcripts of this project's earlier sessions (Tier-3 verbatim history)",
-		promptGuidelines: [
-			"For something from an earlier session that Penfield recall/search does not have, call search_transcript; for something earlier in this session, use context_search.",
-		],
-		parameters: Type.Object({
-			query: Type.String({ description: "Case-insensitive text to find in past session transcripts." }),
-			limit: Type.Optional(
-				Type.Integer({ description: "Max matches to return (default 10).", default: 10, minimum: 1, maximum: 50 }),
-			),
-		}),
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			if (!params.query.trim()) {
-				return {
-					content: [{ type: "text", text: "Provide a non-empty search query for search_transcript." }],
-					details: {},
-				};
-			}
-			// the folder Pi itself writes this project's sessions to (sessionDir, --session-dir,
-			// PI_CODING_AGENT_SESSION_DIR), not one rebuilt from the cwd; an in-memory session has none.
-			const own = sessionDirForCwd(ctx.cwd);
-			const dir = ctx.sessionManager.getSessionDir() || own;
-			// Deliberately searches ALL session logs including the live one: after a cut the
-			// messages that rolled out of the context window are in the CURRENT session's
-			// transcript, which is precisely what Tier 3 exists to reach. (Cost: a query can
-			// match its own tool call — an echo the model can recognise, not a reason to
-			// hide the most relevant file.)
-			const res = await searchTranscripts(dir, params.query, {
-				limit: params.limit ?? 10,
-				hiddenCustomTypes: [BRIEFING_CUSTOM_TYPE, ...(engine?.options.hiddenCustomTypes ?? [])],
-				// a folder that is not this project's own holds other projects' sessions too.
-				...(resolve(dir) === resolve(own) ? {} : { onlyCwd: ctx.cwd }),
-			});
-			if (res.matches.length === 0) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: `No transcript matches for "${params.query}" (searched ${res.filesSearched} session file(s) in ${res.dir}).`,
-						},
-					],
-					details: {},
-				};
-			}
-			const fmtTs = (t: number | string | null) => {
-				if (t == null) return "";
-				const ms = typeof t === "number" ? t : Date.parse(String(t));
-				return Number.isFinite(ms) ? ` · ${new Date(ms).toISOString()}` : "";
-			};
-			const lines = res.matches.map((m) => `• [${m.file} · ${m.role}${fmtTs(m.timestamp)}]\n  ${m.snippet}`);
-			const header = `${res.matches.length} match(es) for "${params.query}" across ${res.filesSearched} session file(s)${res.truncated ? " (truncated)" : ""}:`;
-			return { content: [{ type: "text", text: [header, ...lines].join("\n") }], details: {} };
-		},
-	});
+	registerSearchTranscript(pi, engine, { penfieldHint: true });
 
 	// Keep the shared JWT fresh for the conscious layer (adapter re-reads it on
 	// reconnect). Fire-and-forget; cheap thanks to token cache + single-flight.
@@ -672,6 +606,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// or the refresh cooldown has elapsed; skip redundant RPCs on zero-delta turns.
 	pi.on("agent_end", (event, ctx) => {
 		if (!engine) return;
+		if (!shouldInject()) return;
 		const healing = orientation === undefined && !healed;
 		if (healing && !orientFailed) return;
 		if (refreshing) {
@@ -948,11 +883,12 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		}
 		if (built.warning) {
 			adapterProblems.push(
-				`ignoring the global MCP config: ${built.warning}; only the Penfield server is configured`,
+				`ignoring the global MCP config: ${built.warning}; only the Penfield server is configured when authenticated`,
 			);
 		}
 		return (async () => {
 			await publishTokenBeforeAdapter(built.config, adapterCfg);
+			if (!built.config.mcpServers.penfield) adapterPenfieldUrl = undefined;
 			try {
 				await installAdapter(adapterPi, built.config);
 			} catch (err) {
@@ -962,33 +898,42 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	}
 
 	/**
-	 * an `eager` or `keep-alive` penfield entry makes the adapter connect while extensions load, before
-	 * session_start publishes `PENFIELD_JWT` (the race in mcp-config.ts's header), so its first connect went out with
-	 * no token and got a 401. PENpi now publishes the token first, from the stored login (refreshing an expired access
-	 * token, never prompting). Without one, the entry is `lazy` for this session, so the adapter never connects
-	 * without a token; session_start's orientation reports the missing login as before.
+	 * Before installing the embedded adapter:
+	 * - Without non-interactive auth, omit `penfield` from the adapter's in-memory server map so startup
+	 *   discovery never probes Penfield unauthenticated and emits a noisy 401 error banner before `/penpi login`
+	 *   (which reloads the extension once auth is stored, re-activating the conscious layer in the same session).
+	 * - For `eager` or `keep-alive`, publish `PENFIELD_JWT` from the stored login before the adapter loads so its
+	 *   load-time connect carries a token. On an invalid/revoked login (`LOGIN_REQUIRED`/`ACCOUNT_CHANGED`), omit
+	 *   `penfield`; on a slow refresh timeout, downgrade to `lazy` so `session_start` awaits the in-flight refresh.
 	 */
 	async function publishTokenBeforeAdapter(config: AdapterConfig, cfg: PenfieldConfig): Promise<void> {
 		const penfield = config.mcpServers.penfield as { lifecycle?: string } | undefined;
-		if (!penfield || (penfield.lifecycle !== "eager" && penfield.lifecycle !== "keep-alive")) return;
+		if (!penfield) return;
+		const tokens = deps.makeClient(cfg);
+		if (!tokens.hasNonInteractiveAuth()) {
+			delete config.mcpServers.penfield;
+			return;
+		}
+		if (penfield.lifecycle !== "eager" && penfield.lifecycle !== "keep-alive") return;
 		let token: string | undefined;
+		let authInvalid = false;
 		try {
-			const tokens = deps.makeClient(cfg);
-			if (tokens.hasNonInteractiveAuth()) {
-				let timer: ReturnType<typeof setTimeout> | undefined;
-				const pending = tokens.getAccessToken();
-				startupToken = pending.catch(() => undefined);
-				token = await Promise.race([
-					pending,
-					new Promise<undefined>((resolve) => {
-						timer = setTimeout(() => resolve(undefined), STARTUP_TOKEN_WAIT_MS);
-					}),
-				]).finally(() => clearTimeout(timer));
-			}
-		} catch {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const pending = tokens.getAccessToken();
+			startupToken = pending.catch(() => undefined);
+			token = await Promise.race([
+				pending,
+				new Promise<undefined>((resolve) => {
+					timer = setTimeout(() => resolve(undefined), STARTUP_TOKEN_WAIT_MS);
+				}),
+			]).finally(() => clearTimeout(timer));
+		} catch (err) {
 			token = undefined;
+			const msg = (err as Error)?.message;
+			authInvalid = msg === LOGIN_REQUIRED || msg === ACCOUNT_CHANGED;
 		}
 		if (token) process.env[JWT_ENV] = token;
+		else if (authInvalid) delete config.mcpServers.penfield;
 		else config.mcpServers.penfield = { ...penfield, lifecycle: "lazy" };
 	}
 
