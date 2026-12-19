@@ -99,6 +99,74 @@ describe("v0.10.1 context-engine regressions", () => {
 		expect(seenPayloads[2].join("\n")).toContain("are not shown here");
 	});
 
+	it("upward calibration ratio shift invalidates st.index and caps previously uncapped units without window shrink", async () => {
+		resetEntryIds();
+		const stats = newStats();
+		const harness = await createHarness({
+			models: [{ id: "faux-32k", contextWindow: 32_000, maxTokens: 4_000 }],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [workExtension, createContextEngine({ stats })],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		const model = scriptedModel(harness);
+
+		const seenPayloads: string[][] = [];
+		const original = harness.session.agent.streamFunction;
+		harness.session.agent.streamFunction = async (m, context, options) => {
+			const callNum = seenPayloads.length + 1;
+			seenPayloads.push(context.messages.map((msg) => JSON.stringify(msg)));
+			const inner = await original(m, context, options);
+			const out = createAssistantMessageEventStream();
+			const rawTokens = textTokens(JSON.stringify(context.messages));
+			// Call 1 reports 1.0x so the tool output on Call 2 is cached uncapped at ratio=1.0;
+			// Call 2 then reports 2.5x so calibrated ratio rises sharply while window stays 32k.
+			const reportedInput = Math.round(rawTokens * (callNum === 1 ? 1.0 : 2.5));
+			(async () => {
+				for await (const ev of inner) {
+					if (ev.type === "done") {
+						const msg = {
+							...ev.message,
+							usage: {
+								...ev.message.usage,
+								input: reportedInput,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: reportedInput + ev.message.usage.output,
+							},
+						};
+						out.push({ ...ev, message: msg });
+						out.end(msg);
+						return;
+					}
+					out.push(ev);
+				}
+			})();
+			return out;
+		};
+
+		// Turn 1: ~20,000 chars (~5,000 raw tokens) fits 25% of 32k (~7,000) at ratio 1.0, so it is sent uncapped,
+		// and its response reports 2.5x input tokens, raising the calibrated ratio above 2.0 (now ~10,000+ > maxUnit).
+		model.push(() =>
+			fauxAssistantMessage(
+				[fauxText("Reading."), fauxToolCall("work", { size: 20_000, seed: 9 }, { id: "c-ratio" })],
+				{
+					stopReason: "toolUse",
+				},
+			),
+		);
+		model.push(finalTurn("Turn 1 done."));
+		await harness.session.prompt("First prompt.");
+
+		// Turn 2: window is still 32k, but calibrated ratio rose -> st.index MUST rebuild and cap the 20,000-char result.
+		model.push(finalTurn("Turn 2 done."));
+		await harness.session.prompt("Follow up.");
+
+		expect(seenPayloads.length).toBeGreaterThanOrEqual(3);
+		expect(seenPayloads[1].join("\n")).not.toContain("are not shown here");
+		expect(seenPayloads[2].join("\n")).toContain("are not shown here");
+	});
+
 	it("mid-session system message with toolsRemoved or deleted/shrunk sections breaks appendOnly without false silent truncation", async () => {
 		resetEntryIds();
 		const stats = newStats();

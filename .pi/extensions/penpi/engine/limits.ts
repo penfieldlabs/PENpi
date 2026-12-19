@@ -297,9 +297,15 @@ export function installLimits(core: EngineCore): void {
 				) {
 					const tc = clone.thinkingConfig as { thinkingBudget?: unknown };
 					if (typeof tc.thinkingBudget === "number" && tc.thinkingBudget > 0) {
-						const maxBudget = clone.maxOutputTokens < 1024 ? 0 : Math.max(0, clone.maxOutputTokens - 1024);
-						if (tc.thinkingBudget > maxBudget) {
-							clone.thinkingConfig = { ...tc, thinkingBudget: maxBudget };
+						if (clone.maxOutputTokens <= 1024) {
+							// Drop thinkingConfig when output headroom is too small instead of forcing thinkingBudget: 0
+							// (models such as Gemini 2.5 Pro reject thinkingBudget: 0 with HTTP 400).
+							delete clone.thinkingConfig;
+						} else {
+							const maxBudget = clone.maxOutputTokens - 1024;
+							if (tc.thinkingBudget > maxBudget) {
+								clone.thinkingConfig = { ...tc, thinkingBudget: maxBudget };
+							}
 						}
 					}
 				}
@@ -359,7 +365,7 @@ export function installLimits(core: EngineCore): void {
 						? next.max_completion_tokens
 						: undefined;
 			if (oaiMax !== undefined) {
-				const budgetCap = oaiMax <= 1024 ? Math.max(1, Math.floor(oaiMax / 2)) : oaiMax - 1024;
+				const budgetCap = Math.max(1, oaiMax < 2048 ? Math.floor(oaiMax / 2) : oaiMax - 1024);
 				const budgetFields = ["thinking_token_budget", "thinking_budget", "thinking_budget_tokens"] as const;
 				for (const field of budgetFields) {
 					const val = next[field];

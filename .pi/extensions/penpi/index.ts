@@ -374,6 +374,8 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	 * cache, stay the same for the rest of the session (ADR 0032).
 	 */
 	let orientation: string | undefined;
+	/** Most recent access token obtained in this session's orientation attempt (for fail-closed resume checks). */
+	let lastOrientToken: string | undefined;
 	/**
 	 * E8.14: the briefing is byte-stable within a session and refreshed only at a cut. After each run PENpi
 	 * reads awaken + reflect again in the background; a changed briefing is handed to the engine, which puts
@@ -453,6 +455,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		delete process.env[JWT_ENV];
 		refreshGeneration++;
 		orientation = undefined;
+		lastOrientToken = undefined;
 		memoryRaw = undefined;
 		queuedKey = undefined;
 		status.orientedAt = undefined;
@@ -850,9 +853,10 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				);
 				return;
 			}
-			// Transient offline resume: preserve previously injected memory so before_agent_start does not
-			// erase it while Penfield is temporarily unreachable (never when logged out or switched accounts).
-			if (reason === "resume" && shouldInject() && canReuseRecordedSection(ctx, undefined)) {
+			// Transient offline resume: preserve previously injected memory only when the active account matches
+			// the session's last orientation (never when logged out or switched to another account).
+			const currentAccount = accountDigest(lastOrientToken, cfg, client.storedAccount?.());
+			if (reason === "resume" && shouldInject() && canReuseRecordedSection(ctx, currentAccount)) {
 				orientation = existingBriefing(ctx);
 			}
 			ctx.ui.notify(`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`, "warning");
@@ -869,6 +873,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		client: PenfieldClient,
 	): Promise<{ mcpPath: string; token: string }> {
 		const token = await client.getAccessToken();
+		lastOrientToken = token;
 		process.env[JWT_ENV] = token;
 		const lifecycle = resolveMcpLifecycle();
 		const mcpPath = ensureMcp(cfg, lifecycle ? { lifecycle } : {});
@@ -1018,6 +1023,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		if (!c) return;
 		status.orientedAt = undefined;
 		orientation = undefined;
+		lastOrientToken = undefined;
 		queuedKey = undefined;
 		refreshGeneration++;
 
@@ -1070,7 +1076,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		const cap = engine?.sectionCap(ctx, BRIEFING_SECTION, MEMORY_SECTION_FRACTION, MEMORY_SECTION_MAX_TOKENS);
 		const { content, briefing, reflectionText } = composeOrientation(rawBriefing, rawReflection, cap);
 
-		const account = accountDigest(activeToken, cfg);
+		const account = accountDigest(activeToken ?? lastOrientToken, cfg, c.storedAccount?.());
 		// Evaluate reuse BEFORE appending the new orientation state entry so prior logout/account entries are seen.
 		const reuseAllowed = (reason === "reload" || reason === "resume") && canReuseRecordedSection(ctx, account);
 		const existing = reuseAllowed && engine ? existingBriefing(ctx) : undefined;
@@ -1272,15 +1278,21 @@ function recordedSection(ctx: ExtensionContext): string | undefined {
 }
 
 /** Non-secret digest identifying the Penfield account so cross-account reloads never reuse prior memory. */
-function accountDigest(token: string | undefined, cfg: PenfieldConfig): string | undefined {
-	const sub = tokenSubject(token);
-	const key = sub ? `sub:${sub}` : cfg.clientId ? `client:${cfg.clientId}` : undefined;
+function accountDigest(
+	token: string | undefined,
+	cfg: PenfieldConfig,
+	stored?: { sub?: string; clientId?: string },
+): string | undefined {
+	const sub = tokenSubject(token) ?? stored?.sub;
+	const clientId = stored?.clientId ?? cfg.clientId;
+	const key = sub ? `sub:${sub}` : clientId ? `client:${clientId}` : undefined;
 	return key ? createHash("sha256").update(key).digest("hex") : undefined;
 }
 
 /**
  * Whether a reload or resume may preserve the prior `<penpi-memory>` section for prompt-cache stability.
- * Returns false after a logout/account-clear entry or when the active account digest differs from the last orientation.
+ * Returns false after a logout/account-clear entry or when the last orientation recorded an account digest
+ * that does not strictly match `currentAccount` (failing closed when `currentAccount` is unknown).
  */
 function canReuseRecordedSection(ctx: ExtensionContext, currentAccount: string | undefined): boolean {
 	const branch = ctx.sessionManager?.getBranch?.();
@@ -1292,7 +1304,7 @@ function canReuseRecordedSection(ctx: ExtensionContext, currentAccount: string |
 		if (!data || typeof data !== "object") continue;
 		if (typeof data.clearedAt === "number") return false;
 		if (typeof data.awakenedAt === "number") {
-			if (typeof data.account === "string" && currentAccount !== undefined && data.account !== currentAccount) {
+			if (typeof data.account === "string" && currentAccount !== data.account) {
 				return false;
 			}
 			return true;

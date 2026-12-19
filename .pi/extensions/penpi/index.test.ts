@@ -2058,7 +2058,8 @@ describe("cross-account isolation and session cleanup", () => {
 		}
 	});
 
-	it("resume preserves recorded <penpi-memory> when Penfield is temporarily unreachable", async () => {
+	it("resume preserves recorded <penpi-memory> when Penfield is temporarily unreachable for the same account", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
 		const branch: any[] = [
 			{
 				type: "message",
@@ -2069,11 +2070,14 @@ describe("cross-account isolation and session cleanup", () => {
 					sections: { "penpi-memory": "<penpi-memory>\nPRIOR-SESSION-BRIEFING\n</penpi-memory>" },
 				},
 			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
 		];
 		const { handlers } = load(
 			{},
 			{
 				auth: true,
+				getAccessToken: vi.fn(async () => makeJwt("acct-a")),
+				storedAccount: () => ({ sub: "acct-a" }),
 				connect: vi.fn(async () => {
 					throw new Error("503 temporary outage");
 				}),
@@ -2083,5 +2087,104 @@ describe("cross-account isolation and session cleanup", () => {
 		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
 		await handlers.session_start({ reason: "resume" }, ctx);
 		expect(briefingSection(handlers)).toBe("PRIOR-SESSION-BRIEFING");
+	});
+
+	it("offline resume preserves same-account <penpi-memory> via storedAccount when token refresh hits a transient error", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nPRIOR-SESSION-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => {
+					throw new Error("503 refresh endpoint unreachable");
+				}),
+				storedAccount: () => ({ sub: "acct-a" }),
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(briefingSection(handlers)).toBe("PRIOR-SESSION-BRIEFING");
+	});
+
+	it("offline resume refuses to reuse Account A's recorded <penpi-memory> when Account B is active on disk", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const tokenB = makeJwt("acct-b");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nACCOUNT-A-PRIVATE-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => tokenB),
+				storedAccount: () => ({ sub: "acct-b" }),
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(process.env.PENFIELD_JWT).toBe(tokenB);
+		expect(briefingSection(handlers)).toBeUndefined();
+	});
+
+	it("offline resume fails closed when a session recorded an account digest but current account identity is unknown", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nACCOUNT-A-PRIVATE-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+				storedAccount: () => undefined,
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(briefingSection(handlers)).toBeUndefined();
 	});
 });

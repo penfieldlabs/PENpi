@@ -113,7 +113,7 @@ for required in "package.json" ".pi/extensions/penpi/index.ts" "CHANGELOG.md" "A
 done
 
 if [[ "${failed}" -ne 0 ]]; then
-    echo "Archive rejected and deleted." >&2
+    echo "Archive rejected." >&2
     exit 1
 fi
 

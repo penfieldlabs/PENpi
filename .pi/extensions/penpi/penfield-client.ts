@@ -412,6 +412,19 @@ export class TokenManager {
 		return Boolean(s.refreshToken) || s.expiresAt - EXPIRY_SKEW_MS > Date.now();
 	}
 
+	/** Non-secret account identifiers from the current in-memory or stored login, if any. */
+	storedAccount(): { sub?: string; clientId?: string } | undefined {
+		if (this.cfg.authMode === "apiKey") {
+			const sub = tokenSubject(this.mem?.accessToken);
+			return sub !== undefined ? { sub } : undefined;
+		}
+		const s = this.mem ?? this.loadStore();
+		if (!s) return undefined;
+		const sub = tokenSubject(s.accessToken);
+		const clientId = s.clientId;
+		return sub !== undefined || clientId !== undefined ? { sub, clientId } : undefined;
+	}
+
 	// --- internal API-key mode ---
 	private async exchangeApiKey(): Promise<string> {
 		if (!this.cfg.apiKey) throw new Error("PENpi: apiKey auth mode selected but no API key configured");
@@ -849,6 +862,11 @@ export class PenfieldClient {
 
 	hasNonInteractiveAuth(): boolean {
 		return this.tokens.hasNonInteractiveAuth();
+	}
+
+	/** Non-secret account identifiers from the current in-memory or stored login, if any. */
+	storedAccount(): { sub?: string; clientId?: string } | undefined {
+		return this.tokens.storedAccount();
 	}
 
 	/** Current Penfield access token (JWT). Shared with the conscious layer (pi-mcp-adapter). */

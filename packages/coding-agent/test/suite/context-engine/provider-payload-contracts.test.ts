@@ -104,6 +104,16 @@ describe("structural payload contracts: real Pi converters -> before_provider_re
 		// Original payload and nested objects must remain untouched.
 		expect(raw.config.maxOutputTokens).toBe(5_000);
 		expect(raw.config.thinkingConfig.thinkingBudget).toBe(3_500);
+
+		// Tight window (floor(0.5 * 1800) = 900 <= 1024): drop thinkingConfig instead of forcing thinkingBudget: 0.
+		const tightModel: Model<"google-generative-ai"> = { ...model, contextWindow: 1_800, maxTokens: 5_000 };
+		const clampedTight = beforeReq({ payload: raw }, makeCtx(tightModel)) as {
+			config: { maxOutputTokens: number; thinkingConfig?: { thinkingBudget?: number } };
+		};
+		expect(clampedTight).toBeDefined();
+		expect(clampedTight.config.maxOutputTokens).toBe(900);
+		expect(clampedTight.config.thinkingConfig).toBeUndefined();
+		expect(raw.config.thinkingConfig.thinkingBudget).toBe(3_500);
 	});
 
 	it("google-vertex: clamps config.maxOutputTokens and config.thinkingConfig.thinkingBudget without mutating original", async () => {
@@ -252,8 +262,8 @@ describe("structural payload contracts: real Pi converters -> before_provider_re
 		expect(clampedTight!.thinking).toBeUndefined();
 	});
 
-	it("openai-completions: clamps max_tokens / max_completion_tokens and thinking-budget fields", async () => {
-		const model: Model<"openai-completions"> = {
+	it("openai-completions: clamps max_tokens and converter-emitted thinking-budget fields smoothly across 1025 and 2048", async () => {
+		const makeOpenAIModel = (contextWindow: number, maxTokens: number): Model<"openai-completions"> => ({
 			id: "qwen3-32b",
 			name: "Qwen3 32B",
 			api: "openai-completions",
@@ -262,38 +272,60 @@ describe("structural payload contracts: real Pi converters -> before_provider_re
 			reasoning: true,
 			input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 6_000,
-			maxTokens: 5_000,
-			compat: { maxTokensField: "max_tokens" },
-		};
+			contextWindow,
+			maxTokens,
+			compat: {
+				maxTokensField: "max_tokens",
+				thinkingFormat: "chat-template",
+				thinkingTokenBudgetField: "thinking_token_budget",
+				chatTemplateKwargs: {
+					enable_thinking: { $var: "thinking.enabled" },
+					thinking_budget: { $var: "thinking.budget" },
+				},
+			},
+		});
+		const model = makeOpenAIModel(6_000, 5_000);
 		const raw = (await capturePayload((onPayload) =>
 			streamOpenAICompletions(model, BASE_CONTEXT, {
 				apiKey: "test-key",
 				maxTokens: 5_000,
+				reasoningEffort: "high",
+				thinkingBudgets: { high: 4_000 },
 				onPayload,
 			}),
-		)) as Record<string, unknown>;
-
-		expect(raw.max_tokens).toBe(5_000);
-		// Attach OpenAI-compat thinking-budget extensions (top-level & chat_template_kwargs).
-		const withBudgets: Record<string, unknown> & {
-			max_tokens?: number;
+		)) as {
+			max_tokens: number;
 			thinking_token_budget: number;
-			chat_template_kwargs: { thinking_budget: number; enable_thinking: boolean };
-		} = {
-			...raw,
-			thinking_token_budget: 4_000,
-			chat_template_kwargs: { thinking_budget: 4_000, enable_thinking: true },
+			chat_template_kwargs: { enable_thinking: boolean; thinking_budget: number };
 		};
 
+		// Verify Pi's real converter emitted both fields natively (Pi clamps to maxTokens - 1024 = 3976).
+		expect(raw.max_tokens).toBe(5_000);
+		expect(raw.thinking_token_budget).toBe(3_976);
+		expect(raw.chat_template_kwargs.thinking_budget).toBe(3_976);
+		expect(raw.chat_template_kwargs.enable_thinking).toBe(true);
+
 		const { beforeReq } = installBeforeRequestHook();
-		const clamped = beforeReq({ payload: withBudgets }, makeCtx(model)) as typeof withBudgets | undefined;
+		const clamped = beforeReq({ payload: raw }, makeCtx(model)) as typeof raw | undefined;
 		expect(clamped).toBeDefined();
 		expect(clamped!.max_tokens).toBe(3_000);
 		expect(clamped!.thinking_token_budget).toBe(1_976);
 		expect(clamped!.chat_template_kwargs.thinking_budget).toBe(1_976);
 		expect(clamped!.chat_template_kwargs.enable_thinking).toBe(true);
-		expect(withBudgets.chat_template_kwargs.thinking_budget).toBe(4_000);
+		expect(raw.chat_template_kwargs.thinking_budget).toBe(3_976);
+
+		// Smooth monotonic cap across the 1024 -> 1025 boundary and into >= 2048 (no cliff down to 1 at 1025).
+		const at1025 = beforeReq({ payload: raw }, makeCtx(makeOpenAIModel(2_050, 5_000))) as typeof raw | undefined;
+		expect(at1025).toBeDefined();
+		expect(at1025!.max_tokens).toBe(1_025);
+		expect(at1025!.thinking_token_budget).toBe(512);
+		expect(at1025!.chat_template_kwargs.thinking_budget).toBe(512);
+
+		const at2048 = beforeReq({ payload: raw }, makeCtx(makeOpenAIModel(4_096, 5_000))) as typeof raw | undefined;
+		expect(at2048).toBeDefined();
+		expect(at2048!.max_tokens).toBe(2_048);
+		expect(at2048!.thinking_token_budget).toBe(1_024);
+		expect(at2048!.chat_template_kwargs.thinking_budget).toBe(1_024);
 	});
 
 	it("classifyProviderError excludes thinking-budget parameter errors from GENERIC_OUTPUT_LIMIT", () => {
@@ -303,7 +335,8 @@ describe("structural payload contracts: real Pi converters -> before_provider_re
 			).class,
 		).toBe("unknown");
 		expect(classifyProviderError("invalid thinking_budget parameter for max_tokens").class).toBe("unknown");
-		// Genuine output-limit errors still classify as output-limit.
+		// Genuine output-limit errors still classify as output-limit (both numeric OUTPUT_LIMIT_RULES and numberless GENERIC_OUTPUT_LIMIT).
 		expect(classifyProviderError("max_tokens: 16384 is too large; maximum is 8192").class).toBe("output-limit");
+		expect(classifyProviderError("max_tokens is too large").class).toBe("output-limit");
 	});
 });
