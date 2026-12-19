@@ -113,7 +113,7 @@ BPE detector (ADR 0037) against corpus `dd30101cfc5b`, 94 of 96 runs pass all cr
 0 false detections, 0 unnamed answers outside the band) and two `silent-messages` runs
 (`coding.o200k.32k.silent-messages` at call 21 and `data.o200k.1m.silent-messages` at call 49) hit
 `C6 detection-lag: 4` (vs. `<= 3`) because an earlier truncation falls inside C8's band; both are
-recorded in `packages/coding-agent/test/suite/context-engine-e2/known-failures.json` until `0.11.0`.
+recorded in `packages/coding-agent/test/suite/context-engine-e2/known-failures.json` until `0.12.0`.
 
 ## Silent truncation on custom proxies or models that drop earlier reasoning
 

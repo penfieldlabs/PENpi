@@ -36,7 +36,21 @@ export const OPENAI_STANDARD_COSTS: Record<string, ModelCost> = {
 	"gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
 	"gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
 	"gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+	"gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
 };
+
+/**
+ * GPT-6 Luna on the Decisions API bills input tokens only, with the same long-context multiplier as
+ * chat requests. Usage reports cache reads and writes within input_tokens; they are priced at the input
+ * rate, so splitting them out of input does not change the cost.
+ * https://developers.openai.com/api/docs/guides/decisions
+ */
+export const OPENAI_DECISIONS_COST: ModelCost = withOpenAiLongContextPricing({
+	input: 0.1,
+	output: 0,
+	cacheRead: 0.1,
+	cacheWrite: 0.1,
+});
 
 /** The standard price of an OpenAI model with long-context pricing. */
 export function openAiStandardCost(id: string): ModelCost {
@@ -58,6 +72,7 @@ export const OPENAI_TOOL_SEARCH_MODEL_IDS = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 ]);
 // OpenAI documents configuration_update for the GPT-6 family; the Codex backend applies it to the
 // same models (verified November 2026).
@@ -71,6 +86,7 @@ export const OPENAI_MID_CONVO_EFFORT_MODEL_IDS = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 ]);
 /** Models that accept mid-conversation developer messages. */
 export const OPENAI_MID_CONVO_MODEL_IDS = new Set([
@@ -106,10 +122,17 @@ const GPT_6_MODEL_IDS = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 ]);
-// GPT-6 models that reject reasoning.effort "none", so `off` is unavailable. For GPT-6.2 see
-// https://developers.openai.com/api/docs/models/gpt-6.2-sol
-const GPT_6_NO_NONE_EFFORT_MODEL_IDS = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]);
+// GPT-6 models that reject reasoning.effort "none", so `off` is unavailable. For GPT-6.2 and GPT-6.3 see
+// https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort
+const GPT_6_NO_NONE_EFFORT_MODEL_IDS = new Set([
+	"gpt-6-astra",
+	"gpt-6.1-sol",
+	"gpt-6.2-astra",
+	"gpt-6.2-sol",
+	"gpt-6.3-astra",
+]);
 
 /** Thinking levels of GPT models on any host. */
 export function applyOpenAiFamilyRules(model: ChatModel): void {

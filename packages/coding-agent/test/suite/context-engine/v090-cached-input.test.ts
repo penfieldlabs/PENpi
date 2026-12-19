@@ -11,7 +11,6 @@ import { describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	openaiUsage: undefined as Record<string, unknown> | undefined,
-	googleUsage: undefined as Record<string, unknown> | undefined,
 	bedrockUsage: undefined as Record<string, unknown> | undefined,
 }));
 
@@ -36,26 +35,6 @@ vi.mock("openai", () => {
 		};
 	}
 	return { default: FakeOpenAI, OpenAI: FakeOpenAI };
-});
-
-vi.mock("@google/genai", () => {
-	class GoogleGenAI {
-		models = {
-			generateContentStream: async function* () {
-				yield {
-					responseId: "r",
-					candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
-					usageMetadata: mocks.googleUsage,
-				};
-			},
-		};
-	}
-	return {
-		GoogleGenAI,
-		FinishReason: { STOP: "STOP", MAX_TOKENS: "MAX_TOKENS", SAFETY: "SAFETY" },
-		FunctionCallingConfigMode: { AUTO: "AUTO", ANY: "ANY", NONE: "NONE" },
-		ThinkingLevel: {},
-	};
 });
 
 vi.mock("@aws-sdk/client-bedrock-runtime", () => {
@@ -184,8 +163,17 @@ async function openaiResponses(usage: Record<string, unknown>): Promise<Assistan
 }
 
 async function google(usage: Record<string, unknown>): Promise<AssistantMessage> {
-	mocks.googleUsage = { candidatesTokenCount: 2, ...usage };
-	return streamGoogle(getModel("google", "gemini-2.5-flash"), context, { apiKey: "k" }).result();
+	const fetch: FetchFunction = async () =>
+		sse([
+			{
+				data: {
+					responseId: "r",
+					candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+					usageMetadata: { candidatesTokenCount: 2, ...usage },
+				},
+			},
+		]);
+	return streamGoogle(getModel("google", "gemini-2.5-flash"), context, { apiKey: "k", fetch }).result();
 }
 
 async function bedrock(usage: Record<string, unknown>): Promise<AssistantMessage> {
@@ -252,6 +240,8 @@ describe("0.9.0: cached input, per provider mapping: the detector's sum is the r
 	it("Gemini: cachedContentTokenCount is inside promptTokenCount", async () => {
 		const none = await google({ promptTokenCount: TOTAL });
 		const hit = await google({ promptTokenCount: TOTAL, cachedContentTokenCount: 900 });
+		expect(none.errorMessage).toBeUndefined();
+		expect(hit.errorMessage).toBeUndefined();
 		expect(reported(none.usage)).toBe(TOTAL);
 		expect(reported(hit.usage)).toBe(TOTAL);
 	});

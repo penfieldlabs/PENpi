@@ -6,7 +6,7 @@
 # fails the check: patch it or delete it, and say why.
 # A directory line, ending in "/", deletes the whole directory: it covers every path under it, and the check
 # fails while the index holds any file there.
-base: faac585884ae2c013a6b1400f3e9e77f10b34bac (upstream Pi v1.6.0)
+base: 23b38e60d3506a7fefc2b31db65e680f4d7a8350 (upstream Pi v1.10.0)
 # The E2 corpus (context-engine-e2/corpus.ts): an upstream revision and its fingerprint, moved on its own
 # commit with a full E2 comparison, not with the base. An E2 run at this revision fails on another fingerprint.
 e2-corpus: dd30101cfc5b0609411dd80b6f93adbc14db14cf e917a3cbd38a1bd6ae8bb72a99be52fe5761ff224ada1908c747a12a015464ab (upstream Pi v1.5.1)
@@ -26,8 +26,8 @@ e2-corpus: dd30101cfc5b0609411dd80b6f93adbc14db14cf e917a3cbd38a1bd6ae8bb72a99be
 .github/workflows/issue-triage-labels.yml	deleted: upstream issue automation
 .github/workflows/nix.yml	deleted: PENpi has no Nix packaging
 .github/workflows/npm-audit.yml	weekly schedule, job timeout, no persisted credentials; runs upstream's npm-audit.mjs
-.github/workflows/p2-cloud-bundle.yml	deleted: upstream web UI upload to R2; PENpi ships source only
 .github/workflows/p2-mac-nightly.yml	deleted: upstream nightly build of apps/p2-mac, which PENpi does not ship
+.github/workflows/p4-mac.yml	deleted: upstream macOS build of apps/p4-mac, which PENpi does not ship
 .github/workflows/pr-gate.yml	deleted: upstream contributor gate
 .github/workflows/preview-packages.yml	deleted: upstream preview-package publishing (pkg.earendil.com); PENpi ships source only
 .github/workflows/publish-model-catalog.yml	deleted: PENpi publishes no model catalog
@@ -89,7 +89,7 @@ AGENTS.md	PENpi's agent rules (upstream's live in AGENTS.pi.md)
 AGENTS.pi.md	upstream AGENTS.md kept as Pi's rules, with PENpi's contribution, upstream-merge and release notes; no apps/ rules
 CHANGELOG.md	PENpi changelog
 CONTRIBUTING.md	PENpi contribution process
-LICENSE	adds the Penfield copyright line; MIT terms and Mario Zechner's notice unchanged
+LICENSE	adds the Penfield copyright line; MIT terms, Earendil Inc., and Mario Zechner's notices unchanged
 README.md	PENpi README
 README.pi.md	upstream README kept as Pi's README, minus upstream-only banner and binary section
 SECURITY.md	PENpi reporting and trust boundaries, upstream policy preserved below
@@ -156,6 +156,7 @@ packages/ai/src/providers/data/cloudflare-workers-ai.json	committed model-data s
 packages/ai/src/providers/data/deepseek.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/fireworks.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/github-copilot.json	committed model-data snapshot (offline builds)
+packages/ai/src/providers/data/google-ai-ultra.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/google-vertex.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/google.json	committed model-data snapshot (offline builds)
 packages/ai/src/providers/data/groq.json	committed model-data snapshot (offline builds)
@@ -192,16 +193,16 @@ packages/ai/test/oauth.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.
 packages/ai/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
 packages/chord/package.json	temporary security pin: ws 8.23.1 (GHSA-37g9-w4hg-h9qr) until upstream bumps
 packages/coding-agent/README.md	upstream README plus a PENpi note
-packages/coding-agent/docs/settings.md	documents PENpi's compaction-off, cacheWarming-off, and install-telemetry-off defaults
-packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (cross-spawn 7.1.2, minimatch 11.0.9, ws 8.23.1)
-packages/coding-agent/package.json	temporary security pins: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m), minimatch 11.0.9 until upstream bumps
-packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off", enableInstallTelemetry=false (settings-defaults.ts)
+packages/coding-agent/docs/settings.md	documents PENpi's compaction-off and cacheWarming-off defaults
+packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (minimatch 11.0.10, semver 7.8.6, ws 8.23.1)
+packages/coding-agent/package.json	temporary security pins: minimatch 11.0.10, semver 7.8.6 until upstream bumps
+packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off" (settings-defaults.ts)
 packages/coding-agent/src/cli/args.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/extensions/loader.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/extensions/types.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/http-dispatcher.ts	core patch: a Pool to the proxy, as undici's default, so a CONNECT the proxy holds open no longer blocks other requests (0.6.0)
 packages/coding-agent/src/core/package-manager.ts	core patch: exact pins for managed installs (ADR 0020)
-packages/coding-agent/src/core/settings-defaults.ts	core patch: compaction off, cacheWarming off, and install telemetry off by default (ADR 0032)
+packages/coding-agent/src/core/settings-defaults.ts	core patch: compaction off and cacheWarming off by default (ADR 0032)
 packages/coding-agent/src/modes/interactive/interactive-mode.ts	core patch: no upstream update banner (ADR 0019)
 packages/coding-agent/src/modes/print-mode.ts	core patch: print every continuation part (ADR 0032)
 packages/coding-agent/src/utils/shell.ts	core patch: strip Penfield credentials from shell commands
@@ -212,7 +213,6 @@ packages/coding-agent/test/penpi-builtin-mcp-disabled.test.ts	PENpi test against
 packages/coding-agent/test/penpi-http-proxy-held-connect.test.ts	PENpi test: a held proxy CONNECT does not block a request to another host
 packages/coding-agent/test/penpi-print-mode-continuation.test.ts	PENpi test against the real session
 packages/coding-agent/test/penpi-shell-env.test.ts	PENpi test against the real session
-packages/coding-agent/test/sdk-client-identity.test.ts	upstream test adapted to PENpi's install-telemetry-off default
 packages/coding-agent/test/settings-manager-compaction.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/settings-manager.test.ts	upstream test adapted to PENpi's cacheWarming-off default
 packages/coding-agent/test/suite/agent-session-boundaries.test.ts	upstream test adapted to PENpi's compaction-off default
@@ -342,13 +342,12 @@ packages/coding-agent/test/suite/context-engine/v0101-regressions.test.ts	PENpi:
 packages/coding-agent/test/suite/context-engine/vitest.config.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/vitest.fast.config.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/harness.ts	PENpi: an optional fixed working folder, so the context engine's honest test can replay a session
-packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts	upstream test adapted to PENpi's compaction-off default
+packages/coding-agent/test/suite/regressions/request-size-overflow.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/suite/virtual-models.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/utilities.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json or ambient ANTHROPIC_* keys
 packages/coding-agent/vitest.config.ts	the context engine suite runs with its own config (ADR 0032)
 packages/durable/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
 packages/env/vitest.config.ts	skip daemon tests when the pi-env daemon is not built
-packages/mcp/package.json	temporary security pin: cross-spawn 7.1.2 (GHSA-ghv9-86vm-4v8m) until upstream bumps
 scripts/check-extension-graph.mjs	PENpi check: the extension's import graph and its workers (0.9.0, DP1)
 scripts/check-extension-graph.test.mjs	tests a PENpi script
 scripts/check-lockfile-versions.mjs	PENpi version-surface check; fails on a registry pi-ai (pi-mcp-adapter 7.x peer range)

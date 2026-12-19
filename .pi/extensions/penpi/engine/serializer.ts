@@ -12,6 +12,8 @@ export interface SerializeTarget {
 	modelId: string;
 	/** openai-completions compat.requiresThinkingAsText: reasoning is replayed as assistant text. */
 	thinkingAsText: boolean;
+	/** bedrock-converse-stream compat.supportsReasoningReplay: false drops thinking blocks on replay. */
+	supportsReasoningReplay?: boolean;
 	/**
 	 * The converter whose rules apply (serializeAs), when it differs from `api` (a provider registered under
 	 * its own API name that sends through Pi's openai-completions converter, or a test's faux model).
@@ -30,6 +32,7 @@ export const MODELLED_APIS = [
 	"bedrock-converse-stream",
 	"google-generative-ai",
 	"google-vertex",
+	"google-interactions",
 	"mistral-conversations",
 ] as const;
 
@@ -204,6 +207,7 @@ export function serializedParts(
 	const api = target!.converter ?? target!.api;
 	const isResponses = RESPONSES_APIS.has(api);
 	const isGoogle = GOOGLE_APIS.has(api);
+	const isInteractions = api === "google-interactions";
 	const isMistral = api === "mistral-conversations";
 	if (role === "user") {
 		// anthropic-messages drops blank user string content; the other converters send it as-is.
@@ -212,7 +216,7 @@ export function serializedParts(
 				? { tokens: all, reasoning: 0 }
 				: { tokens: 0, reasoning: 0 };
 		const blocks = Array.isArray(content) ? (content as Block[]) : [];
-		const keepBlankText = isResponses || isGoogle || isMistral;
+		const keepBlankText = isResponses || isGoogle || isInteractions || isMistral;
 		let tokens = 0;
 		let kept = 0;
 		for (const b of blocks) {
@@ -269,6 +273,11 @@ export function serializedParts(
 				text += textTokens(body);
 				if (validSig) reasoning += textTokens(b.textSignature!);
 				kept++;
+			} else if (isInteractions) {
+				// Google Interactions API skips empty text strings and replays non-empty text (no textSignature).
+				if (!body) continue;
+				text += textTokens(body);
+				kept++;
 			} else {
 				if (body.trim().length === 0) continue;
 				text += textTokens(body);
@@ -301,10 +310,20 @@ export function serializedParts(
 				kept++;
 				continue;
 			}
+			if (isInteractions) {
+				// Google Interactions API replays same-model thinking blocks as thought steps (summary and/or signature).
+				if (thinking.trim().length > 0) reasoning += textTokens(thinking);
+				if (signed) reasoning += textTokens(signature!);
+				kept++;
+				continue;
+			}
 			if (isMistral) {
 				if (thinking.trim().length === 0) continue;
 				reasoning += textTokens(thinking);
 				kept++;
+				continue;
+			}
+			if (api === "bedrock-converse-stream" && target!.supportsReasoningReplay === false) {
 				continue;
 			}
 			if (b.redacted) {

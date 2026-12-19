@@ -14,6 +14,8 @@ import {
 	type FileInfo,
 	type FileKind,
 	type FileListing,
+	type FileSearch,
+	type FileSearchOptions,
 	type FileWatcher,
 	type LineScan,
 	type ListFilesOptions,
@@ -30,6 +32,7 @@ import {
 } from "@earendil-works/pi-durable/env";
 import { type Connection, type Json, nodePlatform, RemoteError, type RemoteInfo } from "./connection.ts";
 import { abortResult, toFileError } from "./errors.ts";
+import { openFileSearchOver } from "./file-search.ts";
 import { listFilesOver } from "./list-files.ts";
 import { RemoteWatcher, type RemoteWatchOptions } from "./watch.ts";
 
@@ -310,30 +313,28 @@ class RemoteTextLineReader implements TextLineReader {
 		if (aborted) return aborted;
 		if (this.#closed) return err(new FileError("invalid", "Text line reader is closed", path));
 		try {
-			while (true) {
-				const newline = this.#buffered.indexOf("\n");
-				if (newline !== -1) {
-					const text = this.#buffered.slice(0, newline);
-					this.#buffered = this.#buffered.slice(newline + 1);
-					return ok({ text, terminated: true });
-				}
-				if (this.#ended) {
-					if (this.#buffered.length === 0) return ok(undefined);
-					const text = this.#buffered;
-					this.#buffered = "";
-					return ok({ text, terminated: false });
-				}
+			let newline = this.#buffered.indexOf("\n");
+			while (newline === -1 && !this.#ended) {
 				const bytes = await this.#handle.pread(this.#offset, LINE_CHUNK);
 				const afterReadAbort = abortResult<TextLine | undefined>(context.abortSignal, path);
 				if (afterReadAbort) return afterReadAbort;
 				this.#offset += bytes.length;
-				if (bytes.length === 0) {
-					this.#buffered += this.#decoder.decode();
-					this.#ended = true;
-				} else {
-					this.#buffered += this.#decoder.decode(bytes);
-				}
+				this.#ended = bytes.length === 0;
+				const text = this.#ended ? this.#decoder.decode() : this.#decoder.decode(bytes);
+				// Only the new text is scanned, so a line longer than one read is not rescanned per read.
+				const found = text.indexOf("\n");
+				if (found !== -1) newline = this.#buffered.length + found;
+				this.#buffered += text;
 			}
+			if (newline !== -1) {
+				const text = this.#buffered.slice(0, newline);
+				this.#buffered = this.#buffered.slice(newline + 1);
+				return ok({ text, terminated: true });
+			}
+			if (this.#buffered.length === 0) return ok(undefined);
+			const text = this.#buffered;
+			this.#buffered = "";
+			return ok({ text, terminated: false });
 		} catch (error) {
 			return err(toFileError(error, path));
 		}
@@ -664,6 +665,26 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		);
 	}
 
+	/** Through the daemon; `not_supported` with a daemon released before `flushDir`. */
+	flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+		return this.#fileOp(
+			path,
+			context,
+			async (resolved) => {
+				// Inside `#fileOp`: an abort or a failed connection while asking is a `FileError` too.
+				if (!(await this.connection.info(context.abortSignal)).features?.includes("fsyncdir")) {
+					throw new FileError(
+						"not_supported",
+						"The pi-env daemon does not flush directories; update it",
+						resolved,
+					);
+				}
+				await this.connection.request("fsyncdir", { path: resolved });
+			},
+			"both",
+		);
+	}
+
 	async renameFile(sourcePath: string, destinationPath: string, context: Context): Promise<Result<void, FileError>> {
 		let source: string;
 		let destination: string;
@@ -740,6 +761,21 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 			return err(toFileError(error, path));
 		}
 		return listFilesOver(this.connection, resolved, options, context);
+	}
+
+	/** Through the daemon; `not_supported` with a daemon released before `searchOpen`. */
+	async openFileSearch(
+		path: string,
+		options: FileSearchOptions | undefined,
+		context: Context,
+	): Promise<Result<FileSearch, FileError>> {
+		let resolved: string;
+		try {
+			resolved = await this.#resolve(path, context.abortSignal);
+		} catch (error) {
+			return err(toFileError(error, path));
+		}
+		return openFileSearchOver(this.connection, resolved, options, context);
 	}
 
 	async #openDir(resolved: string): Promise<{ handle: Handle }> {

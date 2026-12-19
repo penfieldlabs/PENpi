@@ -123,8 +123,8 @@ describe("E2 known failures", () => {
 		const entries = loadKnownFailures();
 		expect(validateKnownFailures(entries)).toEqual([]);
 		expect(entries.map((e) => [e.run, e.criterion, e.maxLag, e.until])).toEqual([
-			["coding.o200k.32k.silent-messages", "C6 detection-lag", 4, "0.11.0"],
-			["data.o200k.1m.silent-messages", "C6 detection-lag", 4, "0.11.0"],
+			["coding.o200k.32k.silent-messages", "C6 detection-lag", 4, "0.12.0"],
+			["data.o200k.1m.silent-messages", "C6 detection-lag", 4, "0.12.0"],
 		]);
 	});
 

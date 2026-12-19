@@ -20,19 +20,21 @@ export function installLimits(core: EngineCore): void {
 		const state = core.modelState(key);
 		const override = perModel[key];
 		const converter = model ? (opts.serializeAs?.[key] ?? opts.serializeAs?.[String(model.api)]) : undefined;
+		const compat = (model as { compat?: { requiresThinkingAsText?: boolean; supportsReasoningReplay?: boolean } })
+			?.compat;
 		st.target = model
 			? {
 					api: String(model.api),
 					provider: model.provider,
 					modelId: model.id,
-					thinkingAsText:
-						(model as { compat?: { requiresThinkingAsText?: boolean } }).compat?.requiresThinkingAsText === true,
+					thinkingAsText: compat?.requiresThinkingAsText === true,
+					...(compat?.supportsReasoningReplay === false ? { supportsReasoningReplay: false } : {}),
 					...(converter ? { converter } : {}),
 				}
 			: undefined;
 		st.replayIgnored = opts.replayedReasoning?.[key] === "ignored";
 		st.targetKey = st.target
-			? `${st.target.api}|${st.target.provider}|${st.target.modelId}|${st.target.thinkingAsText}|${st.target.converter ?? ""}|${st.replayIgnored}`
+			? `${st.target.api}|${st.target.provider}|${st.target.modelId}|${st.target.thinkingAsText}|${st.target.supportsReasoningReplay ?? ""}|${st.target.converter ?? ""}|${st.replayIgnored}`
 			: "";
 		const registered = model ? ctx.modelRegistry.find(model.provider, model.id) : undefined;
 		const declaredWindow = model && model.contextWindow > 0 ? model.contextWindow : 0;
@@ -280,12 +282,18 @@ export function installLimits(core: EngineCore): void {
 		for (const key of ["max_tokens", "max_completion_tokens", "max_output_tokens", "maxTokens", "maxOutputTokens"]) {
 			clamp(next, key);
 		}
-		for (const nested of ["config", "generationConfig", "inferenceConfig"] as const) {
+		for (const nested of ["config", "generationConfig", "generation_config", "inferenceConfig"] as const) {
 			const rawNested = next[nested];
 			if (rawNested && typeof rawNested === "object" && !Array.isArray(rawNested)) {
 				const orig = rawNested as Record<string, unknown>;
 				const clone = { ...orig };
-				const lowered = clamp(clone, nested === "inferenceConfig" ? "maxTokens" : "maxOutputTokens");
+				const maxKey =
+					nested === "inferenceConfig"
+						? "maxTokens"
+						: nested === "generation_config"
+							? "max_output_tokens"
+							: "maxOutputTokens";
+				const lowered = clamp(clone, maxKey);
 				// Google Gemini & Vertex AI: clamp thinkingConfig.thinkingBudget when maxOutputTokens is lowered.
 				if (
 					(nested === "config" || nested === "generationConfig") &&

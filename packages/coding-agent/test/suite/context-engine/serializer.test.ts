@@ -14,6 +14,7 @@ import type { AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
 import { streamSimple as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as bedrockStream } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
 import { streamSimple as googleStream } from "@earendil-works/pi-ai/api/google-generative-ai";
+import { streamSimple as googleInteractionsStream } from "@earendil-works/pi-ai/api/google-interactions";
 import { streamSimple as mistralStream } from "@earendil-works/pi-ai/api/mistral-conversations";
 import { streamSimple as openaiStream } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as openaiResponsesStream } from "@earendil-works/pi-ai/api/openai-responses";
@@ -342,9 +343,14 @@ async function payloadOf(model: Model<Api>, messages: Message[]): Promise<string
 				captured = p;
 				throw new Error("offline: payload captured");
 			},
-			fetch: async () => {
-				throw new Error("offline");
-			},
+			// Bedrock uses the AWS SDK transport and rejects custom fetch options.
+			...(model.api === "bedrock-converse-stream"
+				? {}
+				: {
+						fetch: async () => {
+							throw new Error("offline");
+						},
+					}),
 		} as never,
 	);
 	await stream.result();
@@ -461,5 +467,125 @@ describe("the serializer estimate matches Pi's real converters", () => {
 				targetOf(MODELS.openaiResponses),
 			),
 		).toEqual({ tokens: 0, reasoning: 0 });
+	});
+
+	it("Bedrock compat.supportsReasoningReplay: false drops thinking blocks on replay, matching real bedrockStream", async () => {
+		const noReplayModel: Model<"bedrock-converse-stream"> = {
+			...(MODELS.bedrock as Model<"bedrock-converse-stream">),
+			id: "deepseek.r1-v1:0",
+			compat: { supportsReasoningReplay: false },
+		};
+		const reasoning = "Long internal chain of thought that Bedrock drops when supportsReasoningReplay is false.";
+		const reply = "Final answer.";
+		const msg = assistant(noReplayModel as unknown as Model<Api>, [
+			{ type: "thinking", thinking: reasoning, thinkingSignature: "sig-1" },
+			{ type: "text", text: reply },
+		]);
+		const thinkingOnly = assistant(noReplayModel as unknown as Model<Api>, [
+			{ type: "thinking", thinking: reasoning, thinkingSignature: "sig-1" },
+		]);
+
+		let wirePayload: { messages?: Array<{ content?: unknown[] }> } | undefined;
+		try {
+			for await (const _ of bedrockStream(
+				noReplayModel,
+				{
+					messages: [
+						{ role: "user", content: "hi", timestamp: 1 },
+						msg,
+						{ role: "user", content: "next", timestamp: 3 },
+					],
+				} as never,
+				{
+					env: { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", AWS_REGION: "us-east-1" },
+					onPayload: (p) => {
+						wirePayload = p as typeof wirePayload;
+						throw new Error("stop");
+					},
+				},
+			)) {
+				// aborted in onPayload
+			}
+		} catch {
+			// expected
+		}
+		expect(wirePayload).toBeDefined();
+		expect(JSON.stringify(wirePayload)).not.toContain(reasoning);
+		expect(JSON.stringify(wirePayload)).toContain(reply);
+
+		const target: SerializeTarget = {
+			api: noReplayModel.api,
+			provider: noReplayModel.provider,
+			modelId: noReplayModel.id,
+			thinkingAsText: false,
+			supportsReasoningReplay: false,
+		};
+		expect(serializedParts(msg as never, target)).toEqual({
+			tokens: 4 + textTokens(reply),
+			reasoning: 0,
+		});
+		expect(serializedParts(thinkingOnly as never, target)).toEqual({ tokens: 0, reasoning: 0 });
+	});
+
+	it("google-interactions (google-ai-ultra): models thought steps, signatures, and text matching real streamSimple", async () => {
+		const model: Model<"google-interactions"> = {
+			id: "gemini-3-pro",
+			name: "Gemini 3 Pro Ultra",
+			api: "google-interactions",
+			provider: "google-ai-ultra",
+			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1_000_000,
+			maxTokens: 64_000,
+		};
+		const reasoning = "Checking plan steps carefully.";
+		const sig = "opaque-sig-token";
+		const reply = "Done.";
+		const msg = assistant(model as unknown as Model<Api>, [
+			{ type: "thinking", thinking: reasoning, thinkingSignature: sig },
+			{ type: "text", text: reply },
+		]);
+
+		let wirePayload: { input?: unknown[] } | undefined;
+		try {
+			for await (const _ of googleInteractionsStream(
+				model,
+				{
+					messages: [
+						{ role: "user", content: "hi", timestamp: 1 },
+						msg,
+						{ role: "user", content: "next", timestamp: 3 },
+					],
+				} as never,
+				{
+					headers: { authorization: "Bearer test-token" },
+					onPayload: (p) => {
+						wirePayload = p as typeof wirePayload;
+						throw new Error("stop");
+					},
+				},
+			)) {
+				// aborted in onPayload
+			}
+		} catch {
+			// expected
+		}
+		expect(wirePayload).toBeDefined();
+		expect(JSON.stringify(wirePayload)).toContain(reasoning);
+		expect(JSON.stringify(wirePayload)).toContain(sig);
+		expect(JSON.stringify(wirePayload)).toContain(reply);
+
+		const target: SerializeTarget = {
+			api: model.api,
+			provider: model.provider,
+			modelId: model.id,
+			thinkingAsText: false,
+		};
+		expect(serializedParts(msg as never, target)).toEqual({
+			tokens: 4 + textTokens(reply) + textTokens(reasoning) + textTokens(sig),
+			reasoning: textTokens(reasoning) + textTokens(sig),
+		});
 	});
 });
