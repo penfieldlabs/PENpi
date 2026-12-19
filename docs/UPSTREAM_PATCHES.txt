@@ -322,6 +322,7 @@ packages/coding-agent/test/suite/context-engine/planner-regressions.test.ts	PENp
 packages/coding-agent/test/suite/context-engine/precut-notice.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/properties.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/prose-scripts.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/provider-payload-contracts.test.ts	PENpi: structural payload-contract tests against real Pi wire converters (ADR 0032)
 packages/coding-agent/test/suite/context-engine/rc6-tool-call-repair.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/recall-search.test.ts	PENpi: consolidated context-engine recall and search regression suite
 packages/coding-agent/test/suite/context-engine/recovery.test.ts	PENpi: context engine behaviour suite (ADR 0032)
@@ -337,6 +338,7 @@ packages/coding-agent/test/suite/context-engine/tsconfig.json	PENpi: context eng
 packages/coding-agent/test/suite/context-engine/v090-cached-input.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/v090-exact-repeat.test.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/v090-honest-detection.test.ts	PENpi: context engine behaviour suite (ADR 0032)
+packages/coding-agent/test/suite/context-engine/v0101-regressions.test.ts	PENpi: context engine state, capping, silent-truncation, and recovery regression suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/vitest.config.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/context-engine/vitest.fast.config.ts	PENpi: context engine behaviour suite (ADR 0032)
 packages/coding-agent/test/suite/harness.ts	PENpi: an optional fixed working folder, so the context engine's honest test can replay a session

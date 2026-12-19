@@ -55,8 +55,8 @@ e2_modes="default"
 workers=""
 out=""
 honest_seeds=""
-engine_files=""
-sets=""
+engine_files=()
+sets=()
 trial=""
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -65,11 +65,18 @@ while [ $# -gt 0 ]; do
 		--workers) workers="$2"; shift 2 ;;
 		--out) out="$2"; shift 2 ;;
 		--honest-seeds) honest_seeds="$2"; trial="yes"; shift 2 ;;
-		--engine-files) engine_files="$2"; trial="yes"; shift 2 ;;
+		--engine-files)
+			IFS=' ' read -r -a extra_engine_files <<< "$2"
+			if [ "${#extra_engine_files[@]}" -gt 0 ]; then
+				engine_files+=("${extra_engine_files[@]}")
+			fi
+			trial="yes"
+			shift 2
+			;;
 		--set)
 			case "$2" in
 				E2_OUT=* | E2_SCRATCH=* | E2_FRESH=* | HONEST_OUT=* | HONEST_DETECTION=*) die "--set $2: not a selection variable" ;;
-				E2_*=* | HONEST_*=*) sets="$sets $2"; trial="yes" ;;
+				E2_*=* | HONEST_*=*) sets+=("$2"); trial="yes" ;;
 				*) die "--set $2: only E2_ and HONEST_ selection variables" ;;
 			esac
 			shift 2
@@ -161,15 +168,30 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/penpi-heavy.XXXXXX")" || die "mktemp failed"
 work="$(cd "$work" && pwd -P)"
 mkdir -p "$work/home/.config" "$work/tmp" "$work/cache/npm"
 trap 'rm -rf "$work"' EXIT
-iso="PATH=$PATH HOME=$work/home USERPROFILE=$work/home TMPDIR=$work/tmp TMP=$work/tmp TEMP=$work/tmp"
-iso="$iso XDG_CONFIG_HOME=$work/home/.config XDG_CACHE_HOME=$work/cache LANG=C LC_ALL=C TZ=UTC"
-iso="$iso GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 NPM_CONFIG_CACHE=$work/cache/npm"
-iso="$iso PI_NO_LOCAL_LLM=1 AWS_EC2_METADATA_DISABLED=true"
-[ -z "${NODE_EXTRA_CA_CERTS:-}" ] || iso="$iso NODE_EXTRA_CA_CERTS=$NODE_EXTRA_CA_CERTS"
+iso=(
+	"PATH=$PATH"
+	"HOME=$work/home"
+	"USERPROFILE=$work/home"
+	"TMPDIR=$work/tmp"
+	"TMP=$work/tmp"
+	"TEMP=$work/tmp"
+	"XDG_CONFIG_HOME=$work/home/.config"
+	"XDG_CACHE_HOME=$work/cache"
+	"LANG=C"
+	"LC_ALL=C"
+	"TZ=UTC"
+	"GIT_CONFIG_NOSYSTEM=1"
+	"GIT_CONFIG_GLOBAL=/dev/null"
+	"GIT_TERMINAL_PROMPT=0"
+	"NPM_CONFIG_CACHE=$work/cache/npm"
+	"PI_NO_LOCAL_LLM=1"
+	"AWS_EC2_METADATA_DISABLED=true"
+)
+[ -z "${NODE_EXTRA_CA_CERTS:-}" ] || iso+=("NODE_EXTRA_CA_CERTS=$NODE_EXTRA_CA_CERTS")
 
-wrap=""
-if [ -n "${PENPI_HEAVY_LOCK:-}" ] && command -v flock >/dev/null 2>&1; then wrap="flock $PENPI_HEAVY_LOCK"; fi
-if [ -n "${PENPI_MEMGUARD:-}" ] && [ -x "$PENPI_MEMGUARD" ]; then wrap="$wrap $PENPI_MEMGUARD"; fi
+wrap=()
+if [ -n "${PENPI_HEAVY_LOCK:-}" ] && command -v flock >/dev/null 2>&1; then wrap+=(flock "$PENPI_HEAVY_LOCK"); fi
+if [ -n "${PENPI_MEMGUARD:-}" ] && [ -x "$PENPI_MEMGUARD" ]; then wrap+=("$PENPI_MEMGUARD"); fi
 
 results="$out/results.txt"
 : >"$results"
@@ -178,8 +200,7 @@ step() {
 	name="$1"; log="$2"; dir="$3"; shift 3
 	echo "run-heavy-local: $name ($(date +%H:%M:%S))"
 	started=$(date +%s)
-	# shellcheck disable=SC2086 # $wrap and $iso are word lists.
-	(cd "$dir" && $wrap env -i $iso $sets "$@") >"$log" 2>&1
+	(cd "$dir" && ${wrap[@]+"${wrap[@]}"} env -i "${iso[@]}" ${sets[@]+"${sets[@]}"} "$@") >"$log" 2>&1
 	rc=$?
 	printf '%s\t%s\t%s\n' "$name" "$rc" $(($(date +%s) - started)) >>"$results"
 	return $rc
@@ -193,9 +214,8 @@ engine_sha="$(node packages/coding-agent/test/suite/context-engine-e2/snapshot-e
 
 if [ "$setup_rc" = 0 ]; then
 	if has engine; then
-		# shellcheck disable=SC2086 # the file list.
 		step engine "$out/engine.log" "$pkg" npx vitest --run --config test/suite/context-engine/vitest.config.ts \
-			--maxWorkers="$workers" $engine_files
+			--maxWorkers="$workers" ${engine_files[@]+"${engine_files[@]}"}
 	fi
 	if has honest; then
 		for profile in shipped claude; do
@@ -269,7 +289,11 @@ scrub() {
 	echo "- machine: $os_name, $(uname -m), $cpu, $cores cores, $mem_gb GB"
 	echo "- Node: $(node -v); workers: $workers"
 	has e2 && echo "- E2 modes: $e2_modes"
-	echo "- parts: $parts$([ -n "$trial" ] && echo " (a trial selection:${honest_seeds:+ honest seeds $honest_seeds a corpus;}${engine_files:+ engine files $engine_files;}${sets:+ set$sets})")"
+	engine_files_str=""
+	[ "${#engine_files[@]}" -eq 0 ] || engine_files_str="${engine_files[*]}"
+	sets_str=""
+	[ "${#sets[@]}" -eq 0 ] || sets_str="${sets[*]}"
+	echo "- parts: $parts$([ -n "$trial" ] && echo " (a trial selection:${honest_seeds:+ honest seeds $honest_seeds a corpus;}${engine_files_str:+ engine files $engine_files_str;}${sets_str:+ set $sets_str})")"
 	echo "- started: $stamp"
 	echo
 	echo "| step | result | time |"

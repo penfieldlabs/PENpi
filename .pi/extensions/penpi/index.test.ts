@@ -672,13 +672,21 @@ describe("/penpi login command", () => {
 	it("a logout in another session: the next request clears this session's PENFIELD_JWT; another failure keeps it (0.6.1 review)", async () => {
 		const { LOGIN_REQUIRED } = await import("./penfield-client.ts");
 		let failure = new Error("Penfield token refresh failed: 503");
-		const { handlers } = load({}, { auth: true, getAccessToken: vi.fn(async () => Promise.reject(failure)) });
+		let loggedOut = false;
+		const { handlers } = load(
+			{},
+			{
+				hasNonInteractiveAuth: () => !loggedOut,
+				getAccessToken: vi.fn(async () => Promise.reject(failure)),
+			},
+		);
 		await handlers.session_start({ reason: "startup" }, makeCtx().ctx);
 		const settle = () => new Promise((r) => setTimeout(r, 0));
 		process.env.PENFIELD_JWT = "old-bearer";
 		await handlers.context({ messages: [] }, makeCtx().ctx);
 		await settle();
 		expect(process.env.PENFIELD_JWT).toBe("old-bearer");
+		loggedOut = true;
 		failure = new Error(LOGIN_REQUIRED);
 		await handlers.context({ messages: [] }, makeCtx().ctx);
 		await settle();
@@ -1795,5 +1803,388 @@ describe("concurrent session duplicate-load guard via pi.events", () => {
 		expect(Object.keys(s1Copy1.handlers)).toContain("session_start");
 		expect(Object.keys(s1Copy2.handlers)).toHaveLength(0);
 		expect(Object.keys(s2Copy1.handlers)).toContain("session_start");
+	});
+});
+
+describe("cross-account isolation and session cleanup", () => {
+	const makeJwt = (sub: string) =>
+		`${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.sig`;
+
+	const savedEnv: Record<string, string | undefined> = {};
+	const envKeys = ["PENFIELD_JWT", "PENPI_PENFIELD_TOKEN_FILE", "PENPI_MCP_CONFIG_PATH"];
+
+	beforeEach(() => {
+		for (const k of envKeys) savedEnv[k] = process.env[k];
+		delete process.env.PENFIELD_JWT;
+	});
+
+	afterEach(() => {
+		for (const k of envKeys) {
+			if (savedEnv[k] === undefined) delete process.env[k];
+			else process.env[k] = savedEnv[k];
+		}
+	});
+
+	it("real TokenManager cross-account switch on disk clears PENFIELD_JWT, briefing, queued section, and disconnects client", async () => {
+		const { TokenManager } = await import("./penfield-client.ts");
+		const dir = mkdtempSync(join(tmpdir(), "penpi-real-tm-switch-"));
+		const store = join(dir, "tokens.json");
+		const mcpPath = join(dir, "mcp.json");
+		process.env.PENPI_PENFIELD_TOKEN_FILE = store;
+		process.env.PENPI_MCP_CONFIG_PATH = mcpPath;
+		const future = Date.now() + 3_600_000;
+		const tokenA = makeJwt("acct-a");
+		const tokenB = makeJwt("acct-b");
+		try {
+			writeFileSync(store, JSON.stringify({ clientId: "cid-a", accessToken: tokenA, expiresAt: future }), {
+				mode: 0o600,
+			});
+			const tm = new TokenManager({
+				env: "prod",
+				apiBase: "https://api.penfield.app",
+				mcpUrl: "https://mcp.penfield.app/mcp",
+				authBase: "https://auth.penfield.app",
+				authMode: "deviceCode",
+				scope: "openid",
+				tokenStorePath: store,
+			});
+			const disconnect = vi.fn(async () => {});
+			const realBackedClient: any = {
+				connected: true,
+				hasNonInteractiveAuth: () => tm.hasNonInteractiveAuth(),
+				getAccessToken: () => tm.getAccessToken(),
+				connect: vi.fn(async () => {}),
+				disconnect,
+				awaken: vi.fn(async () => ({ isError: false, data: { briefing: "ACCT-A-MEMORY" }, text: "ACCT-A-MEMORY" })),
+				reflect: vi.fn(async () => ({ isError: false, data: "", text: "" })),
+				saveContext: vi.fn(async () => ({ isError: false, data: "", text: "" })),
+				login: vi.fn(async () => tokenA),
+			};
+			const f = makeFakePi();
+			const setSectionAtNextCut = vi.fn();
+			penpiCore(f.pi as never, {
+				makeClient: () => realBackedClient,
+				installEngine: () => ({
+					command: async () => {},
+					options: {} as never,
+					stats: {} as never,
+					setSectionAtNextCut,
+					appliedSection: () => undefined,
+					sectionCap: () => ({ cap: Number.POSITIVE_INFINITY, tokens: () => 0 }),
+					capSection: () => {},
+					log: () => {},
+					addDoctorLine: () => {},
+				}),
+			});
+			const { ctx } = makeCtx();
+			await f.handlers.session_start({ reason: "startup" }, ctx);
+			expect(process.env.PENFIELD_JWT).toBe(tokenA);
+			expect(briefingSection(f.handlers)).toContain("ACCT-A-MEMORY");
+
+			// Another session logs in as Account B on disk.
+			writeFileSync(store, JSON.stringify({ clientId: "cid-b", accessToken: tokenB, expiresAt: future }), {
+				mode: 0o600,
+			});
+			// Real TokenManager now returns false from hasNonInteractiveAuth().
+			expect(tm.hasNonInteractiveAuth()).toBe(false);
+
+			await f.handlers.context({ messages: [] }, ctx);
+			await vi.waitFor(() => expect(process.env.PENFIELD_JWT).toBeUndefined());
+			expect(briefingSection(f.handlers)).toBeUndefined();
+			expect(setSectionAtNextCut).toHaveBeenCalledWith("penpi-memory", "");
+			expect(disconnect).toHaveBeenCalled();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("agent_end catching ACCOUNT_CHANGED clears PENFIELD_JWT, briefing, queued section, and disconnects client", async () => {
+		const { ACCOUNT_CHANGED } = await import("./penfield-client.ts");
+		let callCount = 0;
+		const disconnect = vi.fn(async () => {});
+		const t = withRefresh({
+			disconnect,
+			awaken: vi.fn(async () => {
+				callCount++;
+				if (callCount === 1)
+					return { isError: false, data: { briefing: "ACCT-A-BRIEFING" }, text: "ACCT-A-BRIEFING" };
+				throw new Error(ACCOUNT_CHANGED);
+			}),
+		});
+		const { ctx } = makeCtx();
+		await t.handlers.session_start({ reason: "startup" }, ctx);
+		expect(process.env.PENFIELD_JWT).toBe("jwt-token");
+		expect(briefingSection(t.handlers)).toContain("ACCT-A-BRIEFING");
+
+		t.handlers.agent_end(
+			{
+				messages: [
+					{
+						role: "assistant",
+						content: [{ type: "toolCall", id: "c1", name: "store", arguments: { content: "x" } }],
+						timestamp: 1,
+					},
+				],
+			},
+			ctx,
+		);
+		await vi.waitFor(() => expect(process.env.PENFIELD_JWT).toBeUndefined());
+		expect(briefingSection(t.handlers)).toBeUndefined();
+		expect(t.setSectionAtNextCut).toHaveBeenCalledWith("penpi-memory", "");
+		expect(disconnect).toHaveBeenCalled();
+	});
+
+	it("unauthenticated session_start deletes stale PENFIELD_JWT from process.env", async () => {
+		process.env.PENFIELD_JWT = "stale-account-a-jwt";
+		const { handlers } = load({}, { auth: false });
+		await handlers.session_start({ reason: "startup" }, makeCtx().ctx);
+		expect(process.env.PENFIELD_JWT).toBeUndefined();
+	});
+
+	it("same-session /penpi logout -> /penpi login (Account B) reload does not reuse Account A's recorded <penpi-memory>", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-same-sess-reload-"));
+		const store = join(dir, "tokens.json");
+		const mcpPath = join(dir, "mcp.json");
+		process.env.PENPI_PENFIELD_TOKEN_FILE = store;
+		process.env.PENPI_MCP_CONFIG_PATH = mcpPath;
+		const tokenA = makeJwt("acct-a");
+		const tokenB = makeJwt("acct-b");
+		try {
+			const branch: any[] = [];
+			const f = makeFakePi();
+			f.pi.appendEntry = (customType: string, data: unknown) => branch.push({ type: "custom", customType, data });
+			let currentToken = tokenA;
+			let currentBriefing = "ACCOUNT-A-SECRET-MEMORY";
+			let loggedIn = true;
+			const setSectionAtNextCut = vi.fn();
+			const stub = makeStubClient({
+				hasNonInteractiveAuth: () => loggedIn,
+				getAccessToken: vi.fn(async () => currentToken),
+				awaken: vi.fn(async () => ({ isError: false, data: { briefing: currentBriefing }, text: currentBriefing })),
+				login: vi.fn(async () => {
+					loggedIn = true;
+					currentToken = tokenB;
+					currentBriefing = "ACCOUNT-B-FRESH-MEMORY";
+					return tokenB;
+				}),
+			});
+			penpiCore(f.pi as never, {
+				makeClient: () => stub.client,
+				installEngine: () => ({
+					command: async () => {},
+					options: {} as never,
+					stats: {} as never,
+					setSectionAtNextCut,
+					appliedSection: () => undefined,
+					sectionCap: () => ({ cap: Number.POSITIVE_INFINITY, tokens: () => 0 }),
+					capSection: () => {},
+					log: () => {},
+					addDoctorLine: () => {},
+				}),
+			});
+			const baseCtx = makeCtx();
+			const ctx = {
+				...baseCtx.ctx,
+				sessionManager: { getBranch: () => branch },
+			};
+			await f.handlers.session_start({ reason: "startup" }, ctx);
+			const memA = briefingSection(f.handlers)!;
+			expect(memA).toContain("ACCOUNT-A-SECRET-MEMORY");
+			// Record Account A's briefing in the branch's system message (as Pi wraps sections on disk).
+			branch.push({
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": `<penpi-memory>\n${memA}\n</penpi-memory>` },
+				},
+			});
+
+			// User logs out in-session, then logs in as Account B, triggering reload.
+			await f.commands.penpi("logout", ctx);
+			loggedIn = false;
+			await f.commands.penpi("login", ctx);
+			await f.handlers.session_start({ reason: "reload" }, ctx);
+
+			const memAfter = briefingSection(f.handlers);
+			expect(memAfter).toContain("ACCOUNT-B-FRESH-MEMORY");
+			expect(memAfter).not.toContain("ACCOUNT-A-SECRET-MEMORY");
+			expect(setSectionAtNextCut).toHaveBeenCalledWith(
+				"penpi-memory",
+				expect.stringContaining("ACCOUNT-B-FRESH-MEMORY"),
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("in-flight refreshSharedToken cannot restore PENFIELD_JWT after /penpi logout", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "penpi-inflight-logout-"));
+		process.env.PENPI_PENFIELD_TOKEN_FILE = join(dir, "tokens.json");
+		process.env.PENPI_MCP_CONFIG_PATH = join(dir, "mcp.json");
+		try {
+			let resolveRefresh: ((tok: string) => void) | undefined;
+			let calls = 0;
+			const { handlers, commands } = load(
+				{},
+				{
+					auth: true,
+					getAccessToken: vi.fn(() => {
+						calls++;
+						if (calls === 1) return Promise.resolve("initial-jwt");
+						return new Promise<string>((r) => {
+							resolveRefresh = r;
+						});
+					}),
+				},
+			);
+			const { ctx } = makeCtx();
+			await handlers.session_start({ reason: "startup" }, ctx);
+			expect(process.env.PENFIELD_JWT).toBe("initial-jwt");
+
+			// Trigger an in-flight refresh on context(), then log out before it settles.
+			await handlers.context({ messages: [] }, ctx);
+			expect(resolveRefresh).toBeDefined();
+			await commands.penpi("logout", ctx);
+			expect(process.env.PENFIELD_JWT).toBeUndefined();
+
+			// Late resolution of the pre-logout refresh must NOT write PENFIELD_JWT back.
+			resolveRefresh!("stale-inflight-jwt");
+			await new Promise((r) => setTimeout(r, 10));
+			expect(process.env.PENFIELD_JWT).toBeUndefined();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("resume preserves recorded <penpi-memory> when Penfield is temporarily unreachable for the same account", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nPRIOR-SESSION-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => makeJwt("acct-a")),
+				storedAccount: () => ({ sub: "acct-a" }),
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(briefingSection(handlers)).toBe("PRIOR-SESSION-BRIEFING");
+	});
+
+	it("offline resume preserves same-account <penpi-memory> via storedAccount when token refresh hits a transient error", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nPRIOR-SESSION-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => {
+					throw new Error("503 refresh endpoint unreachable");
+				}),
+				storedAccount: () => ({ sub: "acct-a" }),
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(briefingSection(handlers)).toBe("PRIOR-SESSION-BRIEFING");
+	});
+
+	it("offline resume refuses to reuse Account A's recorded <penpi-memory> when Account B is active on disk", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const tokenB = makeJwt("acct-b");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nACCOUNT-A-PRIVATE-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => tokenB),
+				storedAccount: () => ({ sub: "acct-b" }),
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(process.env.PENFIELD_JWT).toBe(tokenB);
+		expect(briefingSection(handlers)).toBeUndefined();
+	});
+
+	it("offline resume fails closed when a session recorded an account digest but current account identity is unknown", async () => {
+		const accountAHash = createHash("sha256").update("sub:acct-a").digest("hex");
+		const branch: any[] = [
+			{
+				type: "message",
+				message: {
+					role: "system",
+					content: "",
+					timestamp: 1,
+					sections: { "penpi-memory": "<penpi-memory>\nACCOUNT-A-PRIVATE-BRIEFING\n</penpi-memory>" },
+				},
+			},
+			{ type: "custom", customType: "penpi-state", data: { awakenedAt: 1, account: accountAHash } },
+		];
+		const { handlers } = load(
+			{},
+			{
+				auth: true,
+				getAccessToken: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+				storedAccount: () => undefined,
+				connect: vi.fn(async () => {
+					throw new Error("503 temporary outage");
+				}),
+			},
+		);
+		const base = makeCtx();
+		const ctx = { ...base.ctx, sessionManager: { getBranch: () => branch } };
+		await handlers.session_start({ reason: "resume" }, ctx);
+		expect(briefingSection(handlers)).toBeUndefined();
 	});
 });

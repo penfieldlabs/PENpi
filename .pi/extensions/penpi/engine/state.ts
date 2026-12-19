@@ -186,6 +186,8 @@ export interface WindowIndex {
 	noticeGiven?: boolean;
 	/** The serialize target the item tokens were estimated for (a different one rebuilds the index). */
 	targetKey: string;
+	/** The max-unit threshold (25% of budget) active when the index was built; shrinking it triggers re-evaluation. */
+	maxUnit: number;
 }
 
 export type Carried = {
@@ -509,13 +511,14 @@ export function installState(core: EngineCore): void {
 	}
 	core.readCut = readCut;
 
-	pi.on("session_start", (_event, ctx) => {
+	function syncBranchState(ctx: ExtensionContext): void {
 		loadState(ctx);
 		st.lastRequestTokens = undefined;
-		// N6: the changes in effect carry over a session start (a resume, a reload) from the latest cut. Pi
-		// records only a diff, so an unchanged host text records nothing and the cut's change still holds; a
-		// system message recorded after the cut that sets a section is newer and wins for that section only
-		// (pruneApplied, round 4: a diff of another section leaves the change in effect).
+		st.lastSent = undefined;
+		st.sentShape = undefined;
+		st.appendChain++;
+		st.appendCum = 0;
+		st.pendingDecisions = {};
 		st.pendingSections = {};
 		st.sectionCapSeen = {};
 		st.headerFormatChecked = false;
@@ -540,6 +543,11 @@ export function installState(core: EngineCore): void {
 			for (const name of Object.keys(sections)) st.appliedAt[name] = at;
 			core.pruneApplied(branch);
 		}
+		core.updateStatus(ctx, core.resolveLimits(ctx));
+	}
+
+	pi.on("session_start", (_event, ctx) => {
+		syncBranchState(ctx);
 		st.replayShares = new Map();
 		st.replayWarned = new Set();
 		st.alignMismatches = 0;
@@ -554,7 +562,6 @@ export function installState(core: EngineCore): void {
 			}
 			ctx.ui.notify(`context-engine: ${banner}`, core.faults ? "warning" : "error");
 		}
-		core.updateStatus(ctx, core.resolveLimits(ctx));
 		if (!core.compactionEnabled()) {
 			st.refused = false;
 			return;
@@ -571,5 +578,5 @@ export function installState(core: EngineCore): void {
 		ctx.ui.notify(core.refusal, "error");
 		ctx.shutdown();
 	});
-	pi.on("session_tree", (_event, ctx) => loadState(ctx));
+	pi.on("session_tree", (_event, ctx) => syncBranchState(ctx));
 }

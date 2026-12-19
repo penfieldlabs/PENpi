@@ -93,8 +93,11 @@ export function decideCap(
 	const textBudget = images.length > 0 ? Math.max(maxUnit * 0.5, maxUnit - imageCost) : maxUnit;
 	let textUsed = textCost;
 	if (textCost > textBudget) {
-		decision.chars = Math.max(1_000, Math.floor((text.length * textBudget) / textCost));
-		textUsed = textBudget;
+		const targetChars = Math.max(1_000, Math.floor((text.length * textBudget) / textCost));
+		if (targetChars < text.length) {
+			decision.chars = targetChars;
+			textUsed = textBudget;
+		}
 	}
 	let room = maxUnit - textUsed;
 	const drop: number[] = [];
@@ -161,6 +164,10 @@ export function applyCap(message: AgentMessage, entryId: string, decision: CapDe
 				.filter((b): b is TextContent => b.type === "text")
 				.map((b) => b.text)
 				.join("\n");
+			if (text.length <= decision.chars) {
+				out.push({ type: "text", text });
+				continue;
+			}
 			const head = Math.floor(decision.chars * 0.75);
 			const tail = decision.chars - head;
 			const marker =
@@ -414,13 +421,12 @@ export function installPlanner(core: EngineCore): void {
 				// The cut entry is not projected any more (omitted, or another branch): keep what follows it.
 				const order = new Map(branch.map((e, i) => [e.id, i]));
 				const at = order.get(cut.firstKeptEntryId);
-				start =
-					at === undefined
-						? 0
-						: Math.max(
-								0,
-								all.findIndex((item) => (order.get(item.entryId) ?? -1) >= at && item.startable),
-							);
+				if (at === undefined) {
+					start = 0;
+				} else {
+					const found = all.findIndex((item) => (order.get(item.entryId) ?? -1) >= at && item.startable);
+					start = found < 0 ? all.length : found;
+				}
 			}
 		}
 		const items = all.slice(start);
@@ -442,15 +448,9 @@ export function installPlanner(core: EngineCore): void {
 			headerTokens: header ? messageTokens(header) : 0,
 			recent: [],
 			targetKey: st.targetKey,
+			maxUnit: limits.maxUnit,
 		};
 	}
-
-	/**
-	 * the leaf a request is planned at, when the session moved on during the handler's await (an extension that
-	 * appends a message from a timer, say). Pi sends the messages as they were before the await, so the plan is made
-	 * against the index at that leaf, and the next request walks on from it.
-	 */
-	let plannedLeaf: string | null | undefined;
 
 	/** Bring the index up to the current leaf by walking only the new entries. */
 	function updateIndex(ctx: ExtensionContext, limits: Limits, ratio: number): WindowIndex {
@@ -458,9 +458,11 @@ export function installPlanner(core: EngineCore): void {
 			st.index = rebuildIndex(ctx, limits, ratio);
 			return st.index;
 		};
-		if (plannedLeaf !== undefined && st.index?.leafId === plannedLeaf && st.index.targetKey === st.targetKey)
-			return st.index;
-		if (!st.index || st.index.targetKey !== st.targetKey) return rebuild();
+		// Rebuild when maxUnit shrinks (e.g., learned smaller window on overflow or model switch) so previously
+		// uncapped units are re-evaluated. Do not rebuild on calibration ratio drift on a fixed model: retroactively
+		// capping already-sent prefix items mid-window shrinks the wire prompt in place without cutting (D25).
+		if (!st.index || st.index.targetKey !== st.targetKey || limits.maxUnit < st.index.maxUnit) return rebuild();
+		if (limits.maxUnit > st.index.maxUnit) st.index.maxUnit = limits.maxUnit;
 		const leaf = ctx.sessionManager.getLeafId();
 		if (leaf === st.index.leafId) return st.index;
 		const fresh: SessionEntry[] = [];
@@ -705,8 +707,11 @@ export function installPlanner(core: EngineCore): void {
 			const fixedAfter = plan.fixedAfter;
 			let next = plan.start;
 			// D25: a cut made for a re-capped section keeps the system prompt whole: without an earlier checkpoint,
-			// the leading system messages go into the new one (never a section-only checkpoint, N0).
-			if (recap && !idx.checkpoint) next = Math.max(next, idx.items.findIndex((i) => i.system) + 1);
+			// the leading system messages go into the new one (never a section-only checkpoint), landing on a startable entry.
+			if (recap && !idx.checkpoint) {
+				next = Math.max(next, idx.items.findIndex((i) => i.system) + 1);
+				while (next < idx.items.length && !idx.items[next].startable) next++;
+			}
 			const sums = suffixSums(idx.items);
 			const after = (fixedAfter + sums[next]) * ratio;
 			// A forced cut (D25, D26) may keep the window where it is: only the header and checkpoint change then.
@@ -716,7 +721,10 @@ export function installPlanner(core: EngineCore): void {
 				(after < projected || recap || reformat)
 			) {
 				const firstKeptEntryId = idx.items[next].entryId;
-				const header = plan.header ?? core.makeHeader(seq, firstKeptEntryId, branch);
+				const header =
+					next !== plan.start
+						? core.makeHeader(seq, firstKeptEntryId, branch)
+						: (plan.header ?? core.makeHeader(seq, firstKeptEntryId, branch));
 				const cutSections = core.sectionsAtCut(true);
 				pi.appendEntry(STATE_TYPE, {
 					kind: "cut",
@@ -893,17 +901,22 @@ export function installPlanner(core: EngineCore): void {
 		const limits = core.resolveLimits(ctx);
 		estimate ??= sendTotal(sentMessages);
 		const shape = requestShape(sentMessages);
-		const appendOnly =
+		const prefixMatch =
 			st.sentShape !== undefined &&
 			shape.keys.length >= st.sentShape.keys.length &&
 			st.sentShape.keys.every((k, i) => shape.keys[i] === k);
+		const priorMessages = prefixMatch ? sentMessages.slice(0, st.sentShape!.keys.length) : [];
+		const appendedMessages = prefixMatch ? sentMessages.slice(st.sentShape!.keys.length, shape.keys.length) : [];
+		// An appended system message that removes tools or deletes/modifies an existing section shrinks the wire prompt;
+		// break appendOnly so the detector does not mistake an honest prompt reduction for silent truncation.
+		const appendOnly = prefixMatch && !systemShrinksOrModifies(appendedMessages, priorMessages);
 		let appendedText = 0;
 		let appendedReplay = 0;
 		let appendedAsText = 0;
 		let appendedImages = 0;
 		let afterLengthStop = false;
 		if (appendOnly) {
-			for (const m of sentMessages.slice(st.sentShape!.keys.length, shape.keys.length)) {
+			for (const m of appendedMessages) {
 				const sent = core.parts(m);
 				const images = sent.tokens === 0 ? 0 : messageImageTokens(m, opts.defaultImageTokens);
 				appendedText += sent.tokens === 0 ? 0 : sent.tokens - sent.reasoning - images;
@@ -1015,6 +1028,7 @@ export function installPlanner(core: EngineCore): void {
 		for (const projected of entries) {
 			const isCompaction = projected.sourceEntry.type === "compaction";
 			for (const message of projected.messages) {
+				if (hidden(message)) continue;
 				if (message.role === "system" || isCompaction) {
 					overhead.push(message);
 					continue;
@@ -1025,4 +1039,36 @@ export function installPlanner(core: EngineCore): void {
 		return { slots, overhead };
 	}
 	core.buildSlots = buildSlots;
+}
+
+/**
+ * True when any newly appended system message removes tools or deletes/modifies an existing section,
+ * meaning the wire prompt can shrink even though the message array grew monotonically.
+ */
+function systemShrinksOrModifies(appended: AgentMessage[], prior: AgentMessage[]): boolean {
+	let priorSections: Set<string> | undefined;
+	for (const m of appended) {
+		if (m.role !== "system") continue;
+		const sys = m as { toolsRemoved?: unknown; sections?: Record<string, string | null> };
+		if (Array.isArray(sys.toolsRemoved) && sys.toolsRemoved.length > 0) return true;
+		if (sys.sections && typeof sys.sections === "object") {
+			if (!priorSections) {
+				priorSections = new Set<string>();
+				for (const pm of prior) {
+					if (pm.role !== "system") continue;
+					const ps = (pm as { sections?: Record<string, string | null> }).sections;
+					if (!ps || typeof ps !== "object") continue;
+					for (const [k, v] of Object.entries(ps)) {
+						if (v) priorSections.add(k);
+						else priorSections.delete(k);
+					}
+				}
+			}
+			for (const [k, v] of Object.entries(sys.sections)) {
+				if (!v || priorSections.has(k)) return true;
+				priorSections.add(k);
+			}
+		}
+	}
+	return false;
 }

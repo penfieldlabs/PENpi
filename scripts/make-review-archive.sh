@@ -53,25 +53,28 @@ echo "Building archive from ${ref} (${commit:0:7})"
 # tracked, so it never drifts from the commit it describes.
 manifest_dir="$(mktemp -d)"
 trap 'rm -rf "${manifest_dir}"' EXIT
-cat > "${manifest_dir}/ARCHIVE_MANIFEST.json" <<MANIFEST
-{
-  "project": "PENpi",
-  "version": "${version}",
-  "commit": "${commit}",
-  "ref": "${ref}",
-  "archiveFormatVersion": 1,
-  "generatedBy": "scripts/make-review-archive.sh",
-  "contents": "tracked files at the commit above; no .git, no ignored or untracked files"
-}
-MANIFEST
+MANIFEST_VERSION="${version}" MANIFEST_COMMIT="${commit}" MANIFEST_REF="${ref}" node -e '
+const fs = require("node:fs");
+const manifest = {
+  project: "PENpi",
+  version: process.env.MANIFEST_VERSION,
+  commit: process.env.MANIFEST_COMMIT,
+  ref: process.env.MANIFEST_REF,
+  archiveFormatVersion: 1,
+  generatedBy: "scripts/make-review-archive.sh",
+  contents: "tracked files at the commit above; no .git, no ignored or untracked files",
+};
+fs.writeFileSync(process.argv[1], `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+' "${manifest_dir}/ARCHIVE_MANIFEST.json"
 chmod 644 "${manifest_dir}/ARCHIVE_MANIFEST.json"
 
 # One git archive call, the manifest added with --add-file: git gives every entry,
 # the manifest's too, the commit's time, so the same ref gives a byte-identical
 # archive on every run. Adding the manifest with zip afterwards stamped it with the
-# time of the run.
-rm -f "${output}"
-git archive --format=zip --add-file="${manifest_dir}/ARCHIVE_MANIFEST.json" -o "${output}" "${ref}"
+# time of the run. Write to a staged temp path first so a failed run never clobbers
+# an existing output file.
+staged_output="${manifest_dir}/archive.zip"
+git archive --format=zip --add-file="${manifest_dir}/ARCHIVE_MANIFEST.json" -o "${staged_output}" "${ref}"
 
 # --- Assertions -------------------------------------------------------------
 # Anything matching these must never appear in a distributed archive. Each entry
@@ -87,7 +90,7 @@ declare -a forbidden=(
     '(^|/)coverage/'              # test artifacts
 )
 
-listing="$(unzip -Z1 "${output}")"
+listing="$(unzip -Z1 "${staged_output}")"
 failed=0
 for pattern in "${forbidden[@]}"; do
     # here-string, not a pipe: `set -o pipefail` plus grep's early exit sends
@@ -110,10 +113,12 @@ for required in "package.json" ".pi/extensions/penpi/index.ts" "CHANGELOG.md" "A
 done
 
 if [[ "${failed}" -ne 0 ]]; then
-    rm -f "${output}"
-    echo "Archive rejected and deleted." >&2
+    echo "Archive rejected." >&2
     exit 1
 fi
+
+mkdir -p "$(dirname "${output}")"
+mv -f "${staged_output}" "${output}"
 
 echo "  entries: $(printf '%s\n' "${listing}" | wc -l | tr -d ' ')"
 echo "  size:    $(du -h "${output}" | cut -f1)"

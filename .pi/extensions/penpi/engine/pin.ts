@@ -218,6 +218,7 @@ export function installPin(core: EngineCore): void {
 		const cap = pinCap();
 		const pinDecisions: PinDecision[] = [];
 		if (!pin || carried.length === 0) return { block: "", decisions: pinDecisions, cap };
+		if (pin.capFraction <= 0 || pin.capMaxTokens <= 0) return { block: "", decisions: pinDecisions, cap: 0 };
 		if (cap <= 0) return { block: renderPin(carried), decisions: pinDecisions, cap };
 		// D9: the cap is in provider tokens; compare the calibrated estimate, as unit caps do (E4).
 		const ratio = core.ratioFor(st.lastKey);

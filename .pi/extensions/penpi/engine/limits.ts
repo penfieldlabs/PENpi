@@ -188,18 +188,25 @@ export function installLimits(core: EngineCore): void {
 		const parsed = parseOverflow(errorMessage);
 		const limit = info.contextLimit ?? parsed.limit;
 		const requested = info.input ?? parsed.requested;
-		if (opts.calibrate && requested && st.lastSent && requested / st.lastSent.estimate > state.ratio) {
-			state.ratio = core.clampRatio(requested / st.lastSent.estimate);
+		const rawNeeded =
+			st.lastSent && st.lastSent.estimate > 0 && requested ? requested / st.lastSent.estimate : undefined;
+		if (opts.calibrate && rawNeeded !== undefined && rawNeeded > state.ratio) {
+			state.ratio = core.clampRatio(rawNeeded);
 		}
 		const sent = requested ?? (st.lastSent ? st.lastSent.estimate * core.ratioFor(limits.key) : limits.window);
 		let shrunk = limits.window;
 		if (limit && limit < limits.window) shrunk = limit;
-		else if (limit && !(opts.calibrate && requested)) {
-			// The limit is not below our window, so our units are off and cannot be recalibrated: go below what we sent.
-			shrunk = Math.min(
-				limits.window,
-				Math.floor((st.lastSent?.estimate ?? sent) * core.ratioFor(limits.key) * 0.85),
-			);
+		else if (
+			limit &&
+			(!(opts.calibrate && requested) || (rawNeeded !== undefined && rawNeeded > opts.ratioCeiling))
+		) {
+			// The limit is not below our window and calibration cannot absorb the gap (either disabled,
+			// missing requested count, or saturated at ratioCeiling): shrink below what we sent.
+			const basis =
+				st.lastSent && st.lastSent.estimate > 0
+					? Math.min(sent, st.lastSent.estimate * core.ratioFor(limits.key))
+					: sent;
+			shrunk = Math.min(limits.window, Math.floor(basis * 0.85));
 		} else if (!limit && (sent >= 0.5 * limits.window || st.overflowRetries > 1)) {
 			shrunk = Math.min(limits.window, Math.floor(sent * 0.85));
 		}
@@ -256,27 +263,55 @@ export function installLimits(core: EngineCore): void {
 		let changed = false;
 		let sent: number | undefined;
 		let asked = 0;
-		const clamp = (holder: Record<string, unknown>, key: string) => {
+		const clamp = (holder: Record<string, unknown>, key: string): boolean => {
 			const value = holder[key];
-			if (typeof value !== "number") return;
+			if (typeof value !== "number") return false;
 			asked = Math.max(asked, value);
+			let lowered = false;
 			// Only ever lower: cache-warming requests send 1 through this hook on purpose.
 			if (value > allowed) {
 				holder[key] = allowed;
 				changed = true;
+				lowered = true;
 			}
 			sent ??= holder[key] as number;
+			return lowered;
 		};
 		for (const key of ["max_tokens", "max_completion_tokens", "max_output_tokens", "maxTokens", "maxOutputTokens"]) {
 			clamp(next, key);
 		}
-		for (const nested of ["generationConfig", "inferenceConfig"]) {
-			if (next[nested] && typeof next[nested] === "object") {
-				next[nested] = { ...(next[nested] as Record<string, unknown>) };
-				clamp(
-					next[nested] as Record<string, unknown>,
-					nested === "generationConfig" ? "maxOutputTokens" : "maxTokens",
-				);
+		for (const nested of ["config", "generationConfig", "inferenceConfig"] as const) {
+			const rawNested = next[nested];
+			if (rawNested && typeof rawNested === "object" && !Array.isArray(rawNested)) {
+				const orig = rawNested as Record<string, unknown>;
+				const clone = { ...orig };
+				const lowered = clamp(clone, nested === "inferenceConfig" ? "maxTokens" : "maxOutputTokens");
+				// Google Gemini & Vertex AI: clamp thinkingConfig.thinkingBudget when maxOutputTokens is lowered.
+				if (
+					(nested === "config" || nested === "generationConfig") &&
+					lowered &&
+					typeof clone.maxOutputTokens === "number" &&
+					clone.thinkingConfig &&
+					typeof clone.thinkingConfig === "object" &&
+					!Array.isArray(clone.thinkingConfig)
+				) {
+					const tc = clone.thinkingConfig as { thinkingBudget?: unknown };
+					if (typeof tc.thinkingBudget === "number" && tc.thinkingBudget > 0) {
+						if (clone.maxOutputTokens <= 1024) {
+							// Drop thinkingConfig when output headroom is too small instead of forcing thinkingBudget: 0
+							// (models such as Gemini 2.5 Pro reject thinkingBudget: 0 with HTTP 400).
+							delete clone.thinkingConfig;
+						} else {
+							const maxBudget = clone.maxOutputTokens - 1024;
+							if (tc.thinkingBudget > maxBudget) {
+								clone.thinkingConfig = { ...tc, thinkingBudget: maxBudget };
+							}
+						}
+					}
+				}
+				if (lowered || clone.thinkingConfig !== orig.thinkingConfig) {
+					next[nested] = clone;
+				}
 			}
 		}
 		// G1: the one-shot cap is spent by the request it bounds. A cache-warming replay asks for 1 token,
@@ -284,15 +319,71 @@ export function installLimits(core: EngineCore): void {
 		if (capOnce !== undefined && asked > capOnce) st.outputCapOnce = undefined;
 		// A cache-warming replay (max_tokens 1) is not the request whose output limit the engine tracks.
 		if (asked > 1 || sent === undefined) st.lastOutputLimit = { sent, lowered: changed };
-		const thinking = next.thinking as { budget_tokens?: number } | undefined;
-		if (changed && thinking && typeof thinking.budget_tokens === "number" && typeof next.max_tokens === "number") {
-			if (next.max_tokens <= 1024) {
-				delete next.thinking;
-			} else {
-				next.thinking = {
-					...thinking,
-					budget_tokens: Math.min(thinking.budget_tokens, Math.max(1024, next.max_tokens - 1)),
-				};
+
+		// Clamp Anthropic-style thinking.budget_tokens reserving at least 1,024 tokens of visible output headroom
+		// (matching Anthropic's 1,024 thinking minimum: drop thinking when maxTokens < 2,048).
+		const clampAnthropicThinking = (
+			holder: Record<string, unknown>,
+			maxTokens: number,
+		): Record<string, unknown> | undefined => {
+			const thinking = holder.thinking as { budget_tokens?: unknown } | undefined;
+			if (!thinking || typeof thinking !== "object" || typeof thinking.budget_tokens !== "number") return undefined;
+			if (maxTokens < 2048) {
+				const copy = { ...holder };
+				delete copy.thinking;
+				return copy;
+			}
+			const cap = Math.max(1024, maxTokens - 1024);
+			if (thinking.budget_tokens <= cap) return undefined;
+			return { ...holder, thinking: { ...thinking, budget_tokens: cap } };
+		};
+
+		if (changed) {
+			if (typeof next.max_tokens === "number") {
+				const updated = clampAnthropicThinking(next, next.max_tokens);
+				if (updated) Object.assign(next, updated);
+				if (updated && !("thinking" in updated)) delete next.thinking;
+			}
+			// Bedrock Converse: clamp additionalModelRequestFields.thinking.budget_tokens against inferenceConfig.maxTokens.
+			const inference = next.inferenceConfig as { maxTokens?: unknown } | undefined;
+			const extra = next.additionalModelRequestFields;
+			if (
+				inference &&
+				typeof inference.maxTokens === "number" &&
+				extra &&
+				typeof extra === "object" &&
+				!Array.isArray(extra)
+			) {
+				const updated = clampAnthropicThinking(extra as Record<string, unknown>, inference.maxTokens);
+				if (updated) next.additionalModelRequestFields = updated;
+			}
+			// OpenAI-compatible endpoints: clamp thinking-budget fields when max_tokens / max_completion_tokens is lowered.
+			const oaiMax =
+				typeof next.max_tokens === "number"
+					? next.max_tokens
+					: typeof next.max_completion_tokens === "number"
+						? next.max_completion_tokens
+						: undefined;
+			if (oaiMax !== undefined) {
+				const budgetCap = Math.max(1, oaiMax < 2048 ? Math.floor(oaiMax / 2) : oaiMax - 1024);
+				const budgetFields = ["thinking_token_budget", "thinking_budget", "thinking_budget_tokens"] as const;
+				for (const field of budgetFields) {
+					const val = next[field];
+					if (typeof val === "number" && val > budgetCap) next[field] = budgetCap;
+				}
+				for (const container of ["chat_template_kwargs", "chat_template_args"] as const) {
+					const obj = next[container];
+					if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+					let cloned: Record<string, unknown> | undefined;
+					for (const field of budgetFields) {
+						const val = (obj as Record<string, unknown>)[field];
+						if (typeof val === "number" && val > budgetCap) {
+							cloned ??= { ...(obj as Record<string, unknown>) };
+							cloned[field] = budgetCap;
+						}
+					}
+					if (cloned) next[container] = cloned;
+				}
 			}
 		}
 		if (!changed) return undefined;

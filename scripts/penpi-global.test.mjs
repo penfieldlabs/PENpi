@@ -239,6 +239,17 @@ test("uninstall preserves symlinked shell rc files and does not freeze PENPI_MCP
 	assert.equal(readFileSync(realRc, "utf8"), "export EXISTING=1\n");
 });
 
+test("penpi-settings refuses a dangling symlink instead of replacing it", () => {
+	const testHome = home();
+	const settings = settingsPath(testHome);
+	mkdirSync(dirname(settings), { recursive: true });
+	symlinkSync(join(testHome, "nonexistent-target.json"), settings);
+	const res = run(testHome, "install");
+	assert.notEqual(res.status, 0);
+	assert.match(res.stderr, /symbolic-link settings file/i);
+	assert.equal(lstatSync(settings).isSymbolicLink(), true);
+});
+
 test("the adapter is pinned once, as a PENpi dependency, and never as a stock package", () => {
 	// PENpi embeds the adapter (ADR 0026). Listing the stock package in settings
 	// again would load a second copy that reads project MCP config.

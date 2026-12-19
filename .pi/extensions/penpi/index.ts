@@ -48,6 +48,7 @@ import {
 	PenfieldClient,
 	type PenfieldClientOptions,
 	type ToolResult,
+	tokenSubject,
 } from "./penfield-client.ts";
 import { searchTranscripts, sessionDirForCwd } from "./transcript-search.ts";
 
@@ -373,6 +374,8 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	 * cache, stay the same for the rest of the session (ADR 0032).
 	 */
 	let orientation: string | undefined;
+	/** Most recent access token obtained in this session's orientation attempt (for fail-closed resume checks). */
+	let lastOrientToken: string | undefined;
 	/**
 	 * E8.14: the briefing is byte-stable within a session and refreshed only at a cut. After each run PENpi
 	 * reads awaken + reflect again in the background; a changed briefing is handed to the engine, which puts
@@ -448,6 +451,34 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	});
 	const shouldInject = () => penpiCfg.injectBriefing && pi.getFlag("penpi-raw") !== true;
 
+	const clearPenfieldSession = (opts: { disconnect?: boolean; recordReason?: string } = {}): void => {
+		delete process.env[JWT_ENV];
+		refreshGeneration++;
+		orientation = undefined;
+		lastOrientToken = undefined;
+		memoryRaw = undefined;
+		queuedKey = undefined;
+		status.orientedAt = undefined;
+		noLogin = true;
+		orientFailed = false;
+		healed = false;
+		engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
+		if (opts.recordReason) {
+			pi.appendEntry(STATE_CUSTOM_TYPE, { clearedAt: Date.now(), reason: opts.recordReason });
+		}
+		if (opts.disconnect !== false && client) {
+			const old = client;
+			client = undefined;
+			void old.disconnect();
+		}
+	};
+
+	const existingBriefing = (ctx: ExtensionContext): string | undefined => {
+		const applied = engine?.appliedSection(BRIEFING_SECTION);
+		if (applied !== undefined) return applied || undefined;
+		return recordedSection(ctx);
+	};
+
 	// /penpi [login] — status, or run the Penfield device-code login ceremony.
 	pi.registerCommand("penpi", {
 		description:
@@ -460,19 +491,12 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 				return;
 			}
 			if (sub === "logout") {
-				// revoke the stored login at Penfield, remove it here, and clear this session's bearer and memory.
+				// Revoke the stored login at Penfield, remove it here, and clear this session's bearer and memory.
 				const cfg = resolvePenfield();
-				refreshGeneration++;
-				orientation = undefined;
-				memoryRaw = undefined;
-				queuedKey = undefined;
-				status.orientedAt = undefined;
-				noLogin = true;
-				orientFailed = false;
-				healed = false;
-				engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
-				await client?.disconnect();
+				const oldClient = client;
 				client = undefined;
+				clearPenfieldSession({ disconnect: false, recordReason: "logout" });
+				await oldClient?.disconnect();
 				if (cfg.authMode === "deviceCode") ctx.ui.notify("PENpi: logging out of Penfield…", "info");
 				let result: Awaited<ReturnType<typeof logoutStoredLogin>>;
 				try {
@@ -714,6 +738,19 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			} catch (err) {
 				// D21: once the session changed or shutdown began, nothing more is written.
 				if (generation !== refreshGeneration) return;
+				const message = (err as Error)?.message;
+				if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
+					clearPenfieldSession({
+						recordReason: message === ACCOUNT_CHANGED ? "account_changed" : "login_required",
+					});
+					recordRefresh("failed", errLine(err), errLine(err));
+					if (!warnedRefreshFailure && !healing) {
+						warnedRefreshFailure = true;
+						ctx.ui.notify(`PENpi: Penfield session cleared (${errLine(err)}).`, "warning");
+					}
+					if (debug) console.error(`[PENpi] briefing refresh cleared session: ${errMsg(err)}`);
+					return;
+				}
 				readFailed = true;
 				recordRefresh("failed", errLine(err), errLine(err));
 				// the engine log is opt-in, and doctor helps only if someone looks: say it once per session.
@@ -788,12 +825,12 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		// Never block startup on a first-run device ceremony — getAccessToken() is
 		// non-interactive, but skip cleanly when there's no usable token at all.
 		if (!client.hasNonInteractiveAuth()) {
+			clearPenfieldSession({ disconnect: false });
 			ctx.ui.notify(
 				`PENpi: Penfield not authenticated (${cfg.env}). Run /penpi login. Memory idle until then.`,
 				"warning",
 			);
 			orientFailed = true;
-			noLogin = true;
 			engine?.log(`memory read at ${reason} failed (Penfield not authenticated)`);
 			return;
 		}
@@ -801,6 +838,27 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		try {
 			await orient(ctx, cfg, reason, shouldInject());
 		} catch (err) {
+			const message = (err as Error)?.message;
+			if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
+				const oldClient = client;
+				client = undefined;
+				clearPenfieldSession({
+					disconnect: false,
+					recordReason: message === ACCOUNT_CHANGED ? "account_changed" : "login_required",
+				});
+				await oldClient?.disconnect();
+				ctx.ui.notify(
+					`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`,
+					"warning",
+				);
+				return;
+			}
+			// Transient offline resume: preserve previously injected memory only when the active account matches
+			// the session's last orientation (never when logged out or switched to another account).
+			const currentAccount = accountDigest(lastOrientToken, cfg, client.storedAccount?.());
+			if (reason === "resume" && shouldInject() && canReuseRecordedSection(ctx, currentAccount)) {
+				orientation = existingBriefing(ctx);
+			}
 			ctx.ui.notify(`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`, "warning");
 			await client.disconnect();
 		}
@@ -810,10 +868,16 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	 * Publish the Penfield JWT and write the adapter's mcp.json. Shared by
 	 * orientation and the login command so the two cannot drift.
 	 */
-	async function wireConsciousLayer(cfg: PenfieldConfig, client: PenfieldClient): Promise<string> {
-		process.env[JWT_ENV] = await client.getAccessToken();
+	async function wireConsciousLayer(
+		cfg: PenfieldConfig,
+		client: PenfieldClient,
+	): Promise<{ mcpPath: string; token: string }> {
+		const token = await client.getAccessToken();
+		lastOrientToken = token;
+		process.env[JWT_ENV] = token;
 		const lifecycle = resolveMcpLifecycle();
-		return ensureMcp(cfg, lifecycle ? { lifecycle } : {});
+		const mcpPath = ensureMcp(cfg, lifecycle ? { lifecycle } : {});
+		return { mcpPath, token };
 	}
 
 	// Block 6: on shutdown, optionally checkpoint to Penfield, then disconnect.
@@ -959,6 +1023,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		if (!c) return;
 		status.orientedAt = undefined;
 		orientation = undefined;
+		lastOrientToken = undefined;
 		queuedKey = undefined;
 		refreshGeneration++;
 
@@ -968,10 +1033,14 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		// discovery (clean profile), both of which are after this point. An eager
 		// entry would instead be read at extension load, before any of this runs —
 		// see the race documented in mcp-config.ts.
+		let activeToken: string | undefined;
 		try {
-			const mcpPath = await wireConsciousLayer(cfg, c);
-			if (debug) console.error(`[PENpi] conscious layer wired: ${mcpPath} (bearer via ${JWT_ENV})`);
+			const wired = await wireConsciousLayer(cfg, c);
+			activeToken = wired.token;
+			if (debug) console.error(`[PENpi] conscious layer wired: ${wired.mcpPath} (bearer via ${JWT_ENV})`);
 		} catch (e) {
+			const msg = (e as Error)?.message;
+			if (msg === LOGIN_REQUIRED || msg === ACCOUNT_CHANGED) throw e;
 			ctx.ui.notify(`PENpi: could not wire conscious layer — ${errLine(e)}`, "warning");
 		}
 
@@ -1007,6 +1076,11 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		const cap = engine?.sectionCap(ctx, BRIEFING_SECTION, MEMORY_SECTION_FRACTION, MEMORY_SECTION_MAX_TOKENS);
 		const { content, briefing, reflectionText } = composeOrientation(rawBriefing, rawReflection, cap);
 
+		const account = accountDigest(activeToken ?? lastOrientToken, cfg, c.storedAccount?.());
+		// Evaluate reuse BEFORE appending the new orientation state entry so prior logout/account entries are seen.
+		const reuseAllowed = (reason === "reload" || reason === "resume") && canReuseRecordedSection(ctx, account);
+		const existing = reuseAllowed && engine ? existingBriefing(ctx) : undefined;
+
 		// Record what was read in the session (state only, not sent to the LLM): D19, a hash and length of
 		// each text, not the text, so the session file does not grow by the memory at every refresh, and
 		// Penfield's text is never a transcript search result outside the fence. When sanitization changed
@@ -1015,6 +1089,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			awakenedAt: Date.now(),
 			reason,
 			env: cfg.env,
+			...(account ? { account } : {}),
 			...memoryRecord(rawBriefing, briefing, rawReflection, reflectionText),
 		});
 
@@ -1022,14 +1097,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		// message: a message would leave the model's view at the context engine's first cut. Hidden from
 		// the UI by default; penpi.displayBriefing shows exactly what memory is injected.
 		refreshGeneration++;
-		// D20: a reload (/penpi login, /reload) goes on with the same session and the provider's cache. The
-		// section Pi recorded stays what before_agent_start sets, and the new text takes effect at the engine's
-		// next cut (replacing any change still pending there), as a refresh does. A session with no PENpi
-		// section yet (a first login mid-session) gets it now.
-		const recorded = reason === "reload" && engine ? recordedSection(ctx) : undefined;
-		orientation = recorded ?? content;
+		// A same-account reload or resume preserves the provider's prompt cache by keeping the active section
+		// until the engine's next cut. After a logout or account switch, fresh memory takes effect immediately.
+		orientation = existing ?? content;
 		queuedKey = refreshKey(rawBriefing, rawReflection, cap?.cap);
-		if (recorded !== undefined) engine?.setSectionAtNextCut(BRIEFING_SECTION, content);
+		if (existing !== undefined || (!reuseAllowed && (reason === "reload" || reason === "resume"))) {
+			engine?.setSectionAtNextCut(BRIEFING_SECTION, content);
+		}
 		if (penpiCfg.displayBriefing) ctx.ui.notify(content, "info");
 
 		status.orientedAt = Date.now();
@@ -1046,24 +1120,22 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	 */
 	function refreshSharedToken(): void {
 		const c = client;
-		if (!c || !c.connected || !c.hasNonInteractiveAuth()) return;
+		if (!c || !c.connected) return;
+		const gen = refreshGeneration;
 		c.getAccessToken()
 			.then((t) => {
+				if (client !== c || refreshGeneration !== gen) return;
 				process.env[JWT_ENV] = t;
 			})
 			.catch((err) => {
+				if (client !== c || refreshGeneration !== gen) return;
 				// Logged out or switched accounts in another session: drop the old bearer and clear in-memory
 				// Penfield state so the session cannot keep injecting or writing across accounts.
 				const message = (err as Error)?.message;
 				if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
-					delete process.env[JWT_ENV];
-					refreshGeneration++;
-					orientation = undefined;
-					memoryRaw = undefined;
-					queuedKey = undefined;
-					status.orientedAt = undefined;
-					noLogin = true;
-					engine?.setSectionAtNextCut(BRIEFING_SECTION, "");
+					clearPenfieldSession({
+						recordReason: message === ACCOUNT_CHANGED ? "account_changed" : "login_required",
+					});
 				}
 			});
 	}
@@ -1194,15 +1266,51 @@ function composeOrientation(
  * unwrapped), or undefined when it has none.
  */
 function recordedSection(ctx: ExtensionContext): string | undefined {
-	const systems = ctx.sessionManager
-		.getBranch()
-		.flatMap((e) => (e.type === "message" && e.message.role === "system" ? [e.message] : []));
+	const branch = ctx.sessionManager?.getBranch?.();
+	if (!Array.isArray(branch)) return undefined;
+	const systems = branch.flatMap((e) => (e.type === "message" && e.message.role === "system" ? [e.message] : []));
 	const wrapped = getCurrentSystemMessage(systems as Message[])?.sections?.[BRIEFING_SECTION];
 	const open = `<${BRIEFING_SECTION}>\n`;
 	const close = `\n</${BRIEFING_SECTION}>`;
 	return wrapped?.startsWith(open) && wrapped.endsWith(close)
 		? wrapped.slice(open.length, wrapped.length - close.length)
 		: undefined;
+}
+
+/** Non-secret digest identifying the Penfield account so cross-account reloads never reuse prior memory. */
+function accountDigest(
+	token: string | undefined,
+	cfg: PenfieldConfig,
+	stored?: { sub?: string; clientId?: string },
+): string | undefined {
+	const sub = tokenSubject(token) ?? stored?.sub;
+	const clientId = stored?.clientId ?? cfg.clientId;
+	const key = sub ? `sub:${sub}` : clientId ? `client:${clientId}` : undefined;
+	return key ? createHash("sha256").update(key).digest("hex") : undefined;
+}
+
+/**
+ * Whether a reload or resume may preserve the prior `<penpi-memory>` section for prompt-cache stability.
+ * Returns false after a logout/account-clear entry or when the last orientation recorded an account digest
+ * that does not strictly match `currentAccount` (failing closed when `currentAccount` is unknown).
+ */
+function canReuseRecordedSection(ctx: ExtensionContext, currentAccount: string | undefined): boolean {
+	const branch = ctx.sessionManager?.getBranch?.();
+	if (!Array.isArray(branch)) return true;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const e = branch[i];
+		if (e.type !== "custom" || e.customType !== STATE_CUSTOM_TYPE) continue;
+		const data = e.data as { clearedAt?: unknown; awakenedAt?: unknown; account?: unknown } | undefined;
+		if (!data || typeof data !== "object") continue;
+		if (typeof data.clearedAt === "number") return false;
+		if (typeof data.awakenedAt === "number") {
+			if (typeof data.account === "string" && currentAccount !== data.account) {
+				return false;
+			}
+			return true;
+		}
+	}
+	return true;
 }
 
 /** A memory text as a state entry records it (D19): its SHA-256 and length, never the text. */

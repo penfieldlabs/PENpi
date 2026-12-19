@@ -224,9 +224,11 @@ export async function logoutStoredLogin(
 		const existed = storeExists(path);
 		let stored: StoredTokens | undefined;
 		try {
-			stored = JSON.parse(readFileSync(path, "utf8")) as StoredTokens;
+			if (!lstatSync(path).isSymbolicLink()) {
+				stored = JSON.parse(readFileSync(path, "utf8")) as StoredTokens;
+			}
 		} catch {
-			stored = undefined; // no store, or one that does not parse: nothing to revoke
+			stored = undefined; // no store, symlink, or one that does not parse: nothing to revoke
 		}
 		let revocation: RevokeOutcome = { kind: "nothing" };
 		if (cfg.authMode !== "apiKey" && (stored?.refreshToken || stored?.accessToken)) {
@@ -331,14 +333,15 @@ export class TokenManager {
 			if (sub !== undefined || clientId !== undefined) this.boundAccount = { sub, clientId };
 			return;
 		}
-		const subMismatch = sub !== undefined && this.boundAccount.sub !== undefined && sub !== this.boundAccount.sub;
-		const clientMismatch =
-			clientId !== undefined && this.boundAccount.clientId !== undefined && clientId !== this.boundAccount.clientId;
+		const subMismatch = this.boundAccount.sub !== undefined && sub !== this.boundAccount.sub;
+		const clientMismatch = this.boundAccount.clientId !== undefined && clientId !== this.boundAccount.clientId;
 		if (subMismatch || clientMismatch) {
 			this.accountChanged = true;
 			this.mem = undefined;
 			throw new Error(ACCOUNT_CHANGED);
 		}
+		if (this.boundAccount.sub === undefined && sub !== undefined) this.boundAccount.sub = sub;
+		if (this.boundAccount.clientId === undefined && clientId !== undefined) this.boundAccount.clientId = clientId;
 	}
 
 	async getAccessToken(): Promise<string> {
@@ -409,6 +412,19 @@ export class TokenManager {
 		return Boolean(s.refreshToken) || s.expiresAt - EXPIRY_SKEW_MS > Date.now();
 	}
 
+	/** Non-secret account identifiers from the current in-memory or stored login, if any. */
+	storedAccount(): { sub?: string; clientId?: string } | undefined {
+		if (this.cfg.authMode === "apiKey") {
+			const sub = tokenSubject(this.mem?.accessToken);
+			return sub !== undefined ? { sub } : undefined;
+		}
+		const s = this.mem ?? this.loadStore();
+		if (!s) return undefined;
+		const sub = tokenSubject(s.accessToken);
+		const clientId = s.clientId;
+		return sub !== undefined || clientId !== undefined ? { sub, clientId } : undefined;
+	}
+
 	// --- internal API-key mode ---
 	private async exchangeApiKey(): Promise<string> {
 		if (!this.cfg.apiKey) throw new Error("PENpi: apiKey auth mode selected but no API key configured");
@@ -450,18 +466,25 @@ export class TokenManager {
 				try {
 					return await this.refresh(stored.refreshToken, stored.clientId);
 				} catch (error) {
+					const message = (error as Error)?.message;
+					if (message === ACCOUNT_CHANGED || message === LOGIN_REQUIRED) throw error;
 					// A refused refresh token: read the store once more before giving up, in case another process (one
 					// that took no lock: an older PENpi, or one that gave up waiting) rotated it.
 					const after = this.validStored();
 					if (after) return after;
 					const latest = this.loadStore();
+					this.bindOrDetectAccountSwitch(latest);
 					if (
 						(error as RefreshError).oauthError === "invalid_grant" &&
 						latest?.refreshToken &&
 						latest.refreshToken !== stored.refreshToken
 					) {
 						this.mem = latest;
-						const retried = await this.refresh(latest.refreshToken, latest.clientId).catch(() => undefined);
+						const retried = await this.refresh(latest.refreshToken, latest.clientId).catch((retryErr) => {
+							const retryMsg = (retryErr as Error)?.message;
+							if (retryMsg === ACCOUNT_CHANGED || retryMsg === LOGIN_REQUIRED) throw retryErr;
+							return undefined;
+						});
 						if (retried) return retried;
 					}
 				}
@@ -687,7 +710,14 @@ export class TokenManager {
 				// Non-JSON body (e.g. a proxy error page) — fail with the HTTP status, not a SyntaxError.
 				throw new Error(`Penfield device-code polling failed: non-JSON response (${res.status})`);
 			}
-			if (res.ok && j.access_token) return this.persist(j, clientId, true);
+			if (res.ok && j.access_token) {
+				const release = await acquireRefreshLock(this.cfg.tokenStorePath);
+				try {
+					return this.persist(j, clientId, true);
+				} finally {
+					release?.();
+				}
+			}
 			if (j.error === "authorization_pending") continue;
 			if (j.error === "slow_down") {
 				intervalMs += 5000;
@@ -728,17 +758,32 @@ export class TokenManager {
 	}
 
 	private persist(t: TokenResponse, clientId?: string, login = false): string {
-		// a refresh that finished after a logout must not bring the store back; only a login writes a new one.
-		if (!login && this.loggedOut()) throw new Error(LOGIN_REQUIRED);
+		// A refresh that finished after a logout or cross-account login must not overwrite the store;
+		// only an explicit interactive login writes a fresh account's tokens.
+		if (!login) {
+			if (this.loggedOut()) throw new Error(LOGIN_REQUIRED);
+			if (this.cfg.authMode !== "apiKey") {
+				this.bindOrDetectAccountSwitch(this.loadStore());
+			}
+		}
 		// A refresh response may omit refresh_token (and clientId) when unchanged —
 		// don't clobber the stored values to null, or the next refresh breaks.
-		const prev = this.mem;
-		this.mem = {
+		const prev = login ? undefined : this.mem;
+		const next: StoredTokens = {
 			clientId: clientId ?? prev?.clientId,
 			accessToken: t.access_token,
 			expiresAt: Date.now() + (t.expires_in ?? 259200) * 1000,
 			refreshToken: t.refresh_token ?? prev?.refreshToken ?? null,
 		};
+		if (login) {
+			this.accountChanged = false;
+			const sub = tokenSubject(next.accessToken);
+			this.boundAccount =
+				sub !== undefined || next.clientId !== undefined ? { sub, clientId: next.clientId } : undefined;
+		} else {
+			this.bindOrDetectAccountSwitch(next);
+		}
+		this.mem = next;
 		try {
 			writeTokenFile(this.cfg.tokenStorePath, JSON.stringify(this.mem));
 			this.storeSeen = true;
@@ -750,6 +795,7 @@ export class TokenManager {
 
 	private loadStore(): StoredTokens | undefined {
 		try {
+			if (lstatSync(this.cfg.tokenStorePath).isSymbolicLink()) return undefined;
 			const stored = JSON.parse(readFileSync(this.cfg.tokenStorePath, "utf8")) as StoredTokens;
 			this.storeSeen = true;
 			return stored;
@@ -768,7 +814,7 @@ export interface PenfieldClientOptions {
  * extension's package.json — pinned by a test, because a hardcoded literal here
  * silently misreports the client version to the server as the release moves on.
  */
-export const PENPI_VERSION = "0.10.0";
+export const PENPI_VERSION = "0.10.1";
 
 export class PenfieldClient {
 	private readonly cfg: PenfieldConfig;
@@ -816,6 +862,11 @@ export class PenfieldClient {
 
 	hasNonInteractiveAuth(): boolean {
 		return this.tokens.hasNonInteractiveAuth();
+	}
+
+	/** Non-secret account identifiers from the current in-memory or stored login, if any. */
+	storedAccount(): { sub?: string; clientId?: string } | undefined {
+		return this.tokens.storedAccount();
 	}
 
 	/** Current Penfield access token (JWT). Shared with the conscious layer (pi-mcp-adapter). */
