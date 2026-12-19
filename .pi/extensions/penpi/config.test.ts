@@ -218,6 +218,21 @@ describe("tilde expansion on config paths", () => {
 		const cfg = resolvePenfieldConfig({ penfield: { tokenStore: "/var/lib/penpi/t.json" } });
 		expect(cfg.tokenStorePath).toBe("/var/lib/penpi/t.json");
 	});
+
+	it("expands a leading ~ in PI_CODING_AGENT_DIR when loading global settings", () => {
+		const saved = process.env.PI_CODING_AGENT_DIR;
+		const dir = mkdtempSync(join(homedir(), ".penpi-tilde-test-"));
+		const rel = dir.slice(homedir().length);
+		try {
+			writeFileSync(join(dir, "settings.json"), JSON.stringify({ penpi: { displayBriefing: true } }));
+			process.env.PI_CODING_AGENT_DIR = `~${rel}`;
+			expect(resolvePenpiConfig().displayBriefing).toBe(true);
+		} finally {
+			if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = saved;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("value parsing (briefing item 9)", () => {

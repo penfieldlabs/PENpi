@@ -587,5 +587,7 @@ describe("the serializer estimate matches Pi's real converters", () => {
 			tokens: 4 + textTokens(reply) + textTokens(reasoning) + textTokens(sig),
 			reasoning: textTokens(reasoning) + textTokens(sig),
 		});
+		const blankUnsigned = assistant(model as unknown as Model<Api>, [{ type: "thinking", thinking: "   " }]);
+		expect(serializedParts(blankUnsigned as never, target)).toEqual({ tokens: 0, reasoning: 0 });
 	});
 });

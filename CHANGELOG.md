@@ -14,7 +14,8 @@ hosted publicly.
 ### Changed
 - **PENpi is on upstream Pi v1.10.0** (from v1.6.0; ordinary merge of `23b38e60d`). Brings in Pi's `v1.7.0`–`v1.10.0` releases — including `--agent-dir`, `google-ai-ultra` (`google-interactions`), `UsageEntry` / `pi.appendUsage()`, Bedrock `supportsReasoningReplay: false`, and updated model catalogs (`packages/ai/src/providers/data/`). See `packages/coding-agent/CHANGELOG.md` for upstream Pi release details.
 - **Fork patch subtractions:** removed PENpi's `enableInstallTelemetry` overrides (`settings-defaults.ts`, `settings.md`, `settings.schema.json`, `sdk-client-identity.test.ts`) after upstream removed install telemetry in Pi `v1.7.0`, and dropped the temporary `packages/mcp/package.json` `cross-spawn` patch after upstream absorbed `cross-spawn` `7.1.2`.
-- **E2 known-failures window:** extended the two existing `C6` detection-lag entries (`data.o200k.1m.silent-messages`) in `known-failures.json` and `docs/KNOWN_LIMITATIONS.md` from `0.11.0` to `0.12.0` while `0.11.0` stays focused on the upstream Pi sync.
+- **Google AI Ultra OAuth fork policy:** removed upstream Pi's hardcoded Google-approved `PI_GOOGLE_AI_ULTRA_CLIENT` OAuth client from `packages/coding-agent/src/core/client-identity.ts` per upstream's fork policy. Google AI Ultra plan login is opt-in via `PENPI_GOOGLE_AI_ULTRA_CLIENT_ID` and `PENPI_GOOGLE_AI_ULTRA_CLIENT_SECRET`; standard Gemini (`google`) and Vertex AI (`google-vertex`) providers are unaffected.
+- **E2 known-failures window:** extended the two existing `C6` detection-lag entries (`coding.o200k.32k.silent-messages` and `data.o200k.1m.silent-messages`) in `known-failures.json` and `docs/KNOWN_LIMITATIONS.md` from `0.11.0` to `0.12.0` while `0.11.0` stays focused on the upstream Pi sync.
 
 ### Added
 - **Context engine compatibility for Pi v1.10.0 providers & entries:**

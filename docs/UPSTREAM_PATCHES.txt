@@ -198,9 +198,11 @@ packages/coding-agent/install-lock/package-lock.json	generated from the root loc
 packages/coding-agent/package.json	temporary security pins: minimatch 11.0.10, semver 7.8.6 until upstream bumps
 packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off" (settings-defaults.ts)
 packages/coding-agent/src/cli/args.ts	core patch: hidden extension CLI flags
+packages/coding-agent/src/core/client-identity.ts	core patch: honor upstream fork policy by removing Pi's Google-only AI Ultra OAuth client (opt-in via env vars)
 packages/coding-agent/src/core/extensions/loader.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/extensions/types.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/http-dispatcher.ts	core patch: a Pool to the proxy, as undici's default, so a CONNECT the proxy holds open no longer blocks other requests (0.6.0)
+packages/coding-agent/src/core/model-runtime.ts	core patch: register google-ai-ultra provider only when opt-in client env vars are configured (upstream fork policy)
 packages/coding-agent/src/core/package-manager.ts	core patch: exact pins for managed installs (ADR 0020)
 packages/coding-agent/src/core/settings-defaults.ts	core patch: compaction off and cacheWarming off by default (ADR 0032)
 packages/coding-agent/src/modes/interactive/interactive-mode.ts	core patch: no upstream update banner (ADR 0019)

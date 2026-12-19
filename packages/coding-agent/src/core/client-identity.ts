@@ -3,15 +3,16 @@ import type { GoogleAiUltraClient } from "@earendil-works/pi-ai/providers/google
 import { VERSION } from "../config.ts";
 
 /**
- * pi's Google `Desktop app` OAuth client for the Google AI Ultra plan, approved by Google for pi only. Forks and other
- * apps must register their own client. The secret is public by design: an installed app's secret cannot be kept
- * secret (RFC 8252 8.5), and Google treats it as non-confidential. Loopback redirect, PKCE and DPoP protect the
- * user's sign-in.
+ * PENpi does not reuse upstream pi's Google-approved OAuth client (see README.pi.md).
+ * Users with their own Google Desktop OAuth client for the Google AI Ultra plan can opt in
+ * via `PENPI_GOOGLE_AI_ULTRA_CLIENT_ID` and `PENPI_GOOGLE_AI_ULTRA_CLIENT_SECRET`.
  */
-export const PI_GOOGLE_AI_ULTRA_CLIENT: GoogleAiUltraClient = {
-	clientId: "1023131902207-qip7ip8p3hl0hi4cptjkv2dkigkt03om.apps.googleusercontent.com",
-	clientSecret: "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",
-};
+export function getGoogleAiUltraClient(env: NodeJS.ProcessEnv = process.env): GoogleAiUltraClient | undefined {
+	const clientId = env.PENPI_GOOGLE_AI_ULTRA_CLIENT_ID?.trim();
+	const clientSecret = env.PENPI_GOOGLE_AI_ULTRA_CLIENT_SECRET?.trim();
+	if (!clientId || !clientSecret) return undefined;
+	return { clientId, clientSecret };
+}
 
 /**
  * How pi's requests identify it to providers: a detailed `User-Agent` with pi's version, and attribution to pi as a

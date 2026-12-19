@@ -312,6 +312,7 @@ export function serializedParts(
 			}
 			if (isInteractions) {
 				// Google Interactions API replays same-model thinking blocks as thought steps (summary and/or signature).
+				if (thinking.trim().length === 0 && !signed) continue;
 				if (thinking.trim().length > 0) reasoning += textTokens(thinking);
 				if (signed) reasoning += textTokens(signature!);
 				kept++;
