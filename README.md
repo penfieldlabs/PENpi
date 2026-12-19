@@ -304,6 +304,5 @@ how to run it.
 
 ## License
 
-MIT. Pi is © Mario Zechner — see [LICENSE](LICENSE), preserved in full with its
-attribution. PENpi's additions are © Penfield and released under the same MIT
-license.
+MIT. Pi is © Earendil Inc. and Mario Zechner — see [LICENSE](LICENSE), preserved in full with
+its attribution. PENpi's additions are © Penfield and released under the same MIT license.

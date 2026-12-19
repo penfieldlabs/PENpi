@@ -23,7 +23,6 @@ describe("createAgentSession client identity", () => {
 	let tempDir: string;
 	let cwd: string;
 	let agentDir: string;
-	let originalTelemetryEnv: string | undefined;
 
 	beforeEach(() => {
 		tempDir = join(tmpdir(), `pi-sdk-identity-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -31,16 +30,9 @@ describe("createAgentSession client identity", () => {
 		agentDir = join(tempDir, "agent");
 		mkdirSync(cwd, { recursive: true });
 		mkdirSync(agentDir, { recursive: true });
-		originalTelemetryEnv = process.env.PI_TELEMETRY;
-		delete process.env.PI_TELEMETRY;
 	});
 
 	afterEach(() => {
-		if (originalTelemetryEnv === undefined) {
-			delete process.env.PI_TELEMETRY;
-		} else {
-			process.env.PI_TELEMETRY = originalTelemetryEnv;
-		}
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -87,15 +79,11 @@ describe("createAgentSession client identity", () => {
 	async function captureOptions(
 		model: Model<Api>,
 		options: {
-			telemetryEnabled?: boolean;
 			providerHeaders?: Record<string, string>;
 			sessionId?: string;
 		} = {},
 	): Promise<SimpleStreamOptions | undefined> {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
-		if (options.telemetryEnabled !== undefined) {
-			settingsManager.setEnableInstallTelemetry(options.telemetryEnabled);
-		}
 
 		const authStorage = AuthStorage.inMemory({
 			[model.provider]: { type: "api_key", key: "test-api-key" },
@@ -139,46 +127,39 @@ describe("createAgentSession client identity", () => {
 		}
 	}
 
-	it("omits attribution by default and identifies pi with attribution when telemetry is opted in", async () => {
+	it("identifies pi with a detailed User-Agent and attribution as a CLI agent", async () => {
 		const model = createModel("openrouter", "https://openrouter.ai/api/v1");
-		const defaultOptions = await captureOptions(model);
+		const options = await captureOptions(model);
 
-		expect(defaultOptions?.identity).toEqual({
-			userAgent: "detailed",
-			version: VERSION,
-			attribution: null,
-		});
-		expect(getAttributionHeaders(model, defaultOptions?.identity)).toEqual({});
-
-		const optedInOptions = await captureOptions(model, { telemetryEnabled: true });
-
-		expect(optedInOptions?.identity).toEqual({
+		expect(options?.identity).toEqual({
 			userAgent: "detailed",
 			version: VERSION,
 			attribution: PI_ATTRIBUTION,
 		});
-		expect(getAttributionHeaders(model, optedInOptions?.identity)).toEqual({
+		expect(getAttributionHeaders(model, options?.identity)).toEqual({
 			"HTTP-Referer": "https://pi.dev",
 			"X-OpenRouter-Title": "pi",
 			"X-OpenRouter-Categories": "cli-agent",
 		});
 	});
 
-	it("turns attribution off when telemetry is disabled", async () => {
-		const model = createModel("nvidia", "https://integrate.api.nvidia.com/v1");
-		const options = await captureOptions(model, { telemetryEnabled: false });
-
-		expect(options?.identity).toEqual({ userAgent: "detailed", version: VERSION, attribution: null });
-		expect(getAttributionHeaders(model, options?.identity)).toEqual({});
-	});
-
-	it("turns attribution off with PI_TELEMETRY=0", async () => {
-		process.env.PI_TELEMETRY = "0";
-		const options = await captureOptions(createModel("openrouter", "https://openrouter.ai/api/v1"), {
-			telemetryEnabled: true,
+	it("always sends provider attribution headers", async () => {
+		const nvidiaModel = createModel("nvidia", "https://integrate.api.nvidia.com/v1");
+		const nvidiaOptions = await captureOptions(nvidiaModel);
+		expect(nvidiaOptions?.identity).toEqual({
+			userAgent: "detailed",
+			version: VERSION,
+			attribution: PI_ATTRIBUTION,
+		});
+		expect(getAttributionHeaders(nvidiaModel, nvidiaOptions?.identity)).toEqual({
+			"X-BILLING-INVOKE-ORIGIN": "Pi",
 		});
 
-		expect(options?.identity?.attribution).toBeNull();
+		const opencodeModel = createModel("opencode", "https://opencode.ai/zen/v1");
+		const opencodeOptions = await captureOptions(opencodeModel);
+		expect(getAttributionHeaders(opencodeModel, opencodeOptions?.identity)).toEqual({
+			"x-opencode-client": "pi",
+		});
 	});
 
 	it("adds OpenCode session headers for custom OpenCode providers", async () => {

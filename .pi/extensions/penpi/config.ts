@@ -78,7 +78,8 @@ function readJson(path: string): Record<string, unknown> | undefined {
 }
 
 function piAgentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
+	const raw = process.env.PI_CODING_AGENT_DIR?.trim();
+	return raw ? expandHome(raw) : join(homedir(), ".pi", "agent");
 }
 
 /** Project settings files whose ignored `penpi` block was already reported (0.6.1: once per process, not per read). */

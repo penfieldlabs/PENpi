@@ -639,4 +639,55 @@ describe("context_recall hidden entries, bashExecution, and self-recall fences",
 		// limit <= 0 is clamped to at least 1 char rather than returning an empty broken slice
 		expect(recallZeroLimit).toContain("R");
 	});
+
+	it("ignores session usage entries in planning, context_search, and context_recall", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-32k", contextWindow: 32_000, maxTokens: 4_000 }],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [createContextEngine({ stats: newStats() })],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+
+		const usageEntry = harness.sessionManager.appendUsage(
+			"aux",
+			"faux",
+			"faux-32k",
+			{
+				input: 120,
+				output: 40,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 160,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			"USAGE_MARKER_SHOULD_NOT_APPEAR",
+		);
+		expect(usageEntry.type).toBe("usage");
+
+		const model = scriptedModel(harness);
+		const replies: string[] = [];
+		model.push(
+			() =>
+				fauxAssistantMessage(
+					[fauxToolCall("context_search", { query: "USAGE_MARKER_SHOULD_NOT_APPEAR" }, { id: "s-usage" })],
+					{ stopReason: "toolUse" },
+				),
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxToolCall("context_recall", { entry: usageEntry.id }, { id: "r-usage" })], {
+					stopReason: "toolUse",
+				});
+			},
+			(context) => {
+				replies.push(lastToolText(context));
+				return fauxAssistantMessage([fauxText("done")]);
+			},
+		);
+
+		await harness.session.prompt("Check usage entry handling.");
+		expect(replies[0]).toContain("0 entries match");
+		expect(replies[0]).not.toContain(usageEntry.id);
+		expect(replies[1]).toContain(`No readable entry ${usageEntry.id}`);
+	});
 });

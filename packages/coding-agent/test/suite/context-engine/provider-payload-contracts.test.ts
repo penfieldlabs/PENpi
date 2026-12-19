@@ -11,6 +11,7 @@ import type { Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { stream as streamAnthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { stream as streamBedrock } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
 import { stream as streamGoogle } from "@earendil-works/pi-ai/api/google-generative-ai";
+import { stream as streamGoogleInteractions } from "@earendil-works/pi-ai/api/google-interactions";
 import { stream as streamVertex } from "@earendil-works/pi-ai/api/google-vertex";
 import { stream as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
 import { describe, expect, it } from "vitest";
@@ -148,6 +149,36 @@ describe("structural payload contracts: real Pi converters -> before_provider_re
 		expect(clamped!.config.thinkingConfig.thinkingBudget).toBe(1_976);
 		expect(raw.config.maxOutputTokens).toBe(5_000);
 		expect(raw.config.thinkingConfig.thinkingBudget).toBe(3_500);
+	});
+
+	it("google-interactions (google-ai-ultra): clamps generation_config.max_output_tokens without mutating original", async () => {
+		const model: Model<"google-interactions"> = {
+			id: "gemini-3-pro",
+			name: "Gemini 3 Pro Ultra",
+			api: "google-interactions",
+			provider: "google-ai-ultra",
+			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 6_000,
+			maxTokens: 5_000,
+		};
+		const raw = (await capturePayload((onPayload) =>
+			streamGoogleInteractions(model, BASE_CONTEXT, {
+				headers: { authorization: "Bearer test-token" },
+				maxTokens: 5_000,
+				onPayload,
+			}),
+		)) as { generation_config: { max_output_tokens: number } };
+
+		expect(raw.generation_config.max_output_tokens).toBe(5_000);
+
+		const { beforeReq } = installBeforeRequestHook();
+		const clamped = beforeReq({ payload: raw }, makeCtx(model)) as typeof raw | undefined;
+		expect(clamped).toBeDefined();
+		expect(clamped!.generation_config.max_output_tokens).toBe(3_000);
+		expect(raw.generation_config.max_output_tokens).toBe(5_000);
 	});
 
 	it("bedrock-converse-stream: clamps additionalModelRequestFields.thinking.budget_tokens and drops thinking below 2048", async () => {

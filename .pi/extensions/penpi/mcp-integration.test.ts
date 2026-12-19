@@ -237,6 +237,7 @@ async function startSession(
 		appendEntry: (customType) => {
 			appended.push(customType);
 		},
+		appendUsage: () => {},
 		setSessionName: () => {},
 		getSessionName: () => undefined,
 		setLabel: () => {},

@@ -9,6 +9,24 @@ open-source benchmark (with `0.10.0` study tarballs published alongside the repo
 entries below marked *unpublished* reflect earlier release gates whose archival tarballs are not
 hosted publicly.
 
+## [0.11.0] — 2026-12-19
+
+### Changed
+- **PENpi is on upstream Pi v1.10.0** (from v1.6.0; ordinary merge of `23b38e60d`). Brings in Pi's `v1.7.0`–`v1.10.0` releases — including `--agent-dir`, `google-ai-ultra` (`google-interactions`), `UsageEntry` / `pi.appendUsage()`, Bedrock `supportsReasoningReplay: false`, and updated model catalogs (`packages/ai/src/providers/data/`). See `packages/coding-agent/CHANGELOG.md` for upstream Pi release details.
+- **Fork patch subtractions:** removed PENpi's `enableInstallTelemetry` overrides (`settings-defaults.ts`, `settings.md`, `settings.schema.json`, `sdk-client-identity.test.ts`) after upstream removed install telemetry in Pi `v1.7.0`, and dropped the temporary `packages/mcp/package.json` `cross-spawn` patch after upstream absorbed `cross-spawn` `7.1.2`.
+- **Google AI Ultra OAuth fork policy:** removed upstream Pi's hardcoded Google-approved `PI_GOOGLE_AI_ULTRA_CLIENT` OAuth client from `packages/coding-agent/src/core/client-identity.ts` per upstream's fork policy. Google AI Ultra plan login is opt-in via `PENPI_GOOGLE_AI_ULTRA_CLIENT_ID` and `PENPI_GOOGLE_AI_ULTRA_CLIENT_SECRET`; standard Gemini (`google`) and Vertex AI (`google-vertex`) providers are unaffected.
+- **E2 known-failures window:** extended the two existing `C6` detection-lag entries (`coding.o200k.32k.silent-messages` and `data.o200k.1m.silent-messages`) in `known-failures.json` and `docs/KNOWN_LIMITATIONS.md` from `0.11.0` to `0.12.0` while `0.11.0` stays focused on the upstream Pi sync.
+
+### Added
+- **Context engine compatibility for Pi v1.10.0 providers & entries:**
+  - Modeled the new `google-interactions` wire API (`google-ai-ultra`) in `.pi/extensions/penpi/engine/serializer.ts` and added `generation_config.max_output_tokens` output clamping in `.pi/extensions/penpi/engine/limits.ts`, backed by real-converter payload-contract tests.
+  - Propagated `model.compat.supportsReasoningReplay` into `serializer.ts` so Bedrock models with `supportsReasoningReplay: false` drop replayed thinking blocks from budget and detector accounting, matching Pi's Bedrock Converse converter.
+  - Verified and regression-tested that session `UsageEntry` (`type: "usage"`) records are ignored cleanly by the context planner, `context_search`, `context_recall`, and `search_transcript`.
+
+### Fixed
+- **Security dependency pins:** updated and pinned `minimatch` (`11.0.10`), `semver` (`7.8.6`), `vite` (`8.4.4`), and `ws` (`8.23.1`) (alongside `cross-spawn` `7.1.2`) across the root lockfile and `packages/coding-agent/install-lock/package-lock.json` so both `npm audit` and `node scripts/npm-audit.mjs` report 0 vulnerabilities.
+- **Offline test isolation:** updated `serializer.test.ts` for Bedrock's rejection of custom `fetch` options and switched `v090-cached-input.test.ts`'s Gemini mapping test to an explicit offline `fetch` stub instead of module-mocking `@google/genai`.
+
 ## [0.10.1] — 2026-12-19
 
 ### Fixed

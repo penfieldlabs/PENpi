@@ -28,12 +28,9 @@ export const SETTINGS_DEFAULTS = {
 		},
 	},
 	hideThinkingBlock: false,
-	showCacheMissNotices: false,
 	quietStartup: false,
 	defaultProjectTrust: "ask",
 	collapseChangelog: false,
-	// PENpi fork default: install telemetry OFF (no unprompted outbound reporting).
-	enableInstallTelemetry: false,
 	enableAnalytics: false,
 	enableSkillCommands: true,
 	terminal: {
@@ -58,9 +55,15 @@ export const SETTINGS_DEFAULTS = {
 	warnings: {
 		anthropicExtraUsage: true,
 	},
+	notices: {
+		cacheMisses: false,
+		cacheWarming: false,
+		compactionCosts: false,
+		reasoningDrops: false,
+	},
 	codemode: {
 		mode: "on",
-		inlineBudget: 3000,
+		inlineBudget: 0,
 	},
 	// PENpi fork default: cache warming OFF so idle sessions never send paid requests
 	// unprompted. Users who want idle cache keepalives can opt into "idle" in global settings.
