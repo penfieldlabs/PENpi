@@ -1271,4 +1271,68 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 		},
 		90_000,
 	);
+
+	it.skipIf(!ready)(
+		"unauthenticated startup emits zero 401 probes or MCP connect errors, and post-login reload activates Penfield tools",
+		async () => {
+			const profile = cleanProfile();
+			const tokenStore = join(profile, "penfield-tokens-dev.json");
+			const fixture = await startFixturePenfield(SEEDED_TOKEN);
+			const previousDispatcher = redirectTo(fixture);
+			const restoreEnv = sessionEnv(profile, tokenStore);
+			const stderrLines: string[] = [];
+			const origErr = console.error;
+			console.error = (...args: unknown[]) => {
+				stderrLines.push(args.map(String).join(" "));
+				origErr(...args);
+			};
+			let unauthSession: Session | undefined;
+			let authSession: Session | undefined;
+			try {
+				unauthSession = await startSession(profile);
+				await unauthSession.runner.emit({ type: "session_start", reason: "startup" });
+				await new Promise((r) => setTimeout(r, 800));
+
+				expect(fixture.rejected, "unauthenticated startup must never send an unauthenticated 401 probe").toEqual(
+					[],
+				);
+				expect(fixture.authorizations, "no request may contact Penfield before login").toEqual([]);
+				expect(unauthSession.errors).toEqual([]);
+				expect(
+					stderrLines.some((line) => /Failed to connect to penfield/i.test(line)),
+					"no noisy MCP connect error on unauthenticated startup",
+				).toBe(false);
+				expect(unauthSession.active.has("penfield_recall")).toBe(false);
+				await unauthSession.dispose();
+				unauthSession = undefined;
+
+				// Simulate `/penpi login` storing the token and reloading the session on the same profile.
+				writeFileSync(
+					tokenStore,
+					JSON.stringify({ accessToken: SEEDED_TOKEN, expiresAt: Date.now() + 3_600_000 }),
+					{ mode: 0o600 },
+				);
+				authSession = await startSession(profile);
+				await authSession.runner.emit({ type: "session_start", reason: "reload" });
+				expect(authSession.errors).toEqual([]);
+				await waitFor(() => authSession?.active.has("penfield_recall") === true);
+
+				expect(fixture.rejected, "post-login reload must authenticate cleanly with zero 401s").toEqual([]);
+				expect(authSession.active.has("penfield_recall")).toBe(true);
+				const result = (await authSession.invoke("penfield_recall", { query: "post-login" })) as {
+					isError?: boolean;
+				};
+				expect(result?.isError ?? false).toBe(false);
+				await authSession.runner.emit({ type: "session_shutdown", reason: "quit" });
+			} finally {
+				console.error = origErr;
+				await unauthSession?.dispose();
+				await authSession?.dispose();
+				for (const restore of restoreEnv.reverse()) restore();
+				setGlobalDispatcher(previousDispatcher);
+				await fixture.close();
+			}
+		},
+		120_000,
+	);
 });

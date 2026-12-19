@@ -387,7 +387,7 @@ function walk(entry, dir, { worker }) {
 export function checkExtension(extensionDir) {
 	const dir = resolve(extensionDir);
 	const manifest = JSON.parse(readFileSync(resolve(dir, "package.json"), "utf8"));
-	const entries = [...(manifest.pi?.extensions ?? []), "./engine-only.ts"]
+	const entries = [...(manifest.pi?.extensions ?? []), "./engine-only.ts", "./t1t3-only.ts"]
 		.map((e) => resolve(dir, e))
 		.filter((e) => existsSync(e));
 	const problems = [];

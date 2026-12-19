@@ -642,7 +642,9 @@ export class TokenManager {
 	/** RFC 9728 — ask the MCP resource which authorization server to use. */
 	private async discoverAuthServerMetadataUrl(): Promise<string | undefined> {
 		try {
-			const origin = new URL(this.cfg.mcpUrl).origin;
+			const parsed = new URL(this.cfg.mcpUrl);
+			if (parsed.protocol !== "https:") return undefined;
+			const origin = parsed.origin;
 			const res = await credentialFetch(`${origin}/.well-known/oauth-protected-resource`, {
 				headers: { Accept: "application/json" },
 			});
@@ -814,7 +816,7 @@ export interface PenfieldClientOptions {
  * extension's package.json — pinned by a test, because a hardcoded literal here
  * silently misreports the client version to the server as the release moves on.
  */
-export const PENPI_VERSION = "0.11.0";
+export const PENPI_VERSION = "0.11.1";
 
 export class PenfieldClient {
 	private readonly cfg: PenfieldConfig;
@@ -939,9 +941,14 @@ interface DeviceCodeResponse {
 	interval?: number;
 }
 
-/** The exact origins Penfield OAuth may use: PENpi's configured auth, API and MCP hosts. */
+/** The exact HTTPS origins Penfield OAuth may use: PENpi's configured auth, API and HTTPS MCP hosts. */
 export function penfieldOrigins(cfg: Pick<PenfieldConfig, "authBase" | "apiBase" | "mcpUrl">): ReadonlySet<string> {
-	return new Set([cfg.authBase, cfg.apiBase, cfg.mcpUrl].map((url) => new URL(url).origin));
+	const origins = new Set<string>();
+	for (const url of [cfg.authBase, cfg.apiBase, cfg.mcpUrl]) {
+		const parsed = new URL(url);
+		if (parsed.protocol === "https:") origins.add(parsed.origin);
+	}
+	return origins;
 }
 
 /**

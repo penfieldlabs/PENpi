@@ -2187,4 +2187,58 @@ describe("cross-account isolation and session cleanup", () => {
 		await handlers.session_start({ reason: "resume" }, ctx);
 		expect(briefingSection(handlers)).toBeUndefined();
 	});
+
+	it("--penpi-raw never heals or queues <penpi-memory> on agent_end after a transient startup connect error", async () => {
+		let failFirst = true;
+		const { handlers, stub, setSectionAtNextCut } = withRefresh(
+			{
+				connect: vi.fn(async () => {
+					if (failFirst) {
+						failFirst = false;
+						throw new Error("503 startup outage");
+					}
+					(stub.client as any).connected = true;
+				}),
+			},
+			{ "penpi-raw": true },
+		);
+		const { ctx } = makeCtx();
+		await handlers.session_start({ reason: "startup" }, ctx);
+		expect(briefingSection(handlers)).toBeUndefined();
+		expect(stub.client.awaken).not.toHaveBeenCalled();
+
+		// A later turn ends after the transient startup failure: raw mode must stay free of automatic injection.
+		handlers.agent_end({ messages: [] }, ctx);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(stub.client.awaken).not.toHaveBeenCalled();
+		expect(stub.client.reflect).not.toHaveBeenCalled();
+		expect(setSectionAtNextCut).not.toHaveBeenCalled();
+		expect(briefingSection(handlers)).toBeUndefined();
+	});
+
+	it("omits penfield from the embedded adapter config on unauthenticated startup while keeping other global servers", async () => {
+		const profile = mkdtempSync(join(tmpdir(), "penpi-unauth-adapter-"));
+		const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = profile;
+		try {
+			writeFileSync(join(profile, "mcp.json"), JSON.stringify({ mcpServers: { search: { command: "ddg" } } }));
+			const f = makeFakePi();
+			const stub = makeStubClient({ auth: false });
+			const installed: any[] = [];
+			await penpiCore(f.pi as never, {
+				makeClient: () => stub.client,
+				ensureMcpEntry: () => "/tmp/penpi-test-mcp.json",
+				installAdapter: async (_adapterPi, config) => {
+					installed.push(config);
+				},
+			});
+			expect(installed).toHaveLength(1);
+			expect(installed[0].mcpServers).not.toHaveProperty("penfield");
+			expect(installed[0].mcpServers).toHaveProperty("search");
+		} finally {
+			if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+			rmSync(profile, { recursive: true, force: true });
+		}
+	});
 });

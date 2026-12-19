@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { PenfieldConfig } from "./config.ts";
+import { type PenfieldConfig, resolvePenfieldConfig } from "./config.ts";
 import {
 	buildAdapterConfig,
 	ensurePenfieldMcpEntry,
@@ -10,6 +10,7 @@ import {
 	PENPI_ADAPTER_SETTINGS,
 	PENPI_SERVER_DEFAULTS,
 } from "./mcp-config.ts";
+import { assertTrustedEndpoint, penfieldOrigins } from "./penfield-client.ts";
 
 const cfg: PenfieldConfig = {
 	env: "dev",
@@ -417,6 +418,30 @@ describe("buildAdapterConfig — global-only adapter config (ADR 0026)", () => {
 			const result = buildAdapterConfig(cfg, { path });
 			expect(result.warning, name).toMatch(pattern);
 			expect(result.config, name).toEqual({ mcpServers: { penfield }, settings: PENPI_ADAPTER_SETTINGS });
+		}
+	});
+
+	it("routes both adapter config and persisted mcp.json to PENPI_PENFIELD_MCP_LOOPBACK_URL while keeping OAuth origins fail-closed", () => {
+		const saved = process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL;
+		process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL = "http://127.0.0.1:18081/mcp";
+		try {
+			const loopbackCfg = resolvePenfieldConfig({});
+			const path = tmpPath();
+			const built = buildAdapterConfig(loopbackCfg, { path });
+			expect((built.config.mcpServers.penfield as { url: string }).url).toBe("http://127.0.0.1:18081/mcp");
+
+			ensurePenfieldMcpEntry(loopbackCfg, { path });
+			const disk = JSON.parse(readFileSync(path, "utf8")) as { mcpServers: { penfield: { url: string } } };
+			expect(disk.mcpServers.penfield.url).toBe("http://127.0.0.1:18081/mcp");
+
+			const origins = penfieldOrigins(loopbackCfg);
+			expect(origins.has("http://127.0.0.1:18081")).toBe(false);
+			expect(() => assertTrustedEndpoint("http://127.0.0.1:18081/oauth/token", "token_endpoint", origins)).toThrow(
+				/non-https/,
+			);
+		} finally {
+			if (saved === undefined) delete process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL;
+			else process.env.PENPI_PENFIELD_MCP_LOOPBACK_URL = saved;
 		}
 	});
 });
