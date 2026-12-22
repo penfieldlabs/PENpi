@@ -916,6 +916,12 @@ describe("injected protocol states the guarantee accurately", () => {
 		expect(content).toMatch(/context_search and context_recall/);
 		expect(content).not.toMatch(/FIFO|may summarize|emergency/i);
 	});
+
+	it("guides superseding changed decisions via update_memory or supersedes edges", async () => {
+		const content = await inject();
+		expect(content).toMatch(/update_memory \(by ID\)/);
+		expect(content).toMatch(/relationship_type "supersedes"/);
+	});
 });
 
 describe("/penpi login wires MCP then reloads", () => {
