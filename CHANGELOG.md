@@ -9,6 +9,11 @@ open-source benchmark (with `0.10.0` study tarballs published alongside the repo
 entries below marked *unpublished* reflect earlier release gates whose archival tarballs are not
 hosted publicly.
 
+## [0.11.2] — 2026-12-22
+
+### Changed
+- **Penfield memory supersession guidance (`.pi/extensions/penpi/index.ts`):** updated the injected `PENPI_PROTOCOL` guidance to instruct agents that when an established decision, policy, or preference changes, they should update the existing Penfield memory in place with `update_memory` (by ID) or store the replacement and connect it with `relationship_type: "supersedes"` (preserving scope and marking rejected proposals clearly) so future recall surfaces the active rule rather than conflicting records.
+
 ## [0.11.1] — 2026-12-19
 
 ### Added
