@@ -61,3 +61,61 @@ test("a registry pi-ai in place of the root link fails", () => {
 	assert.equal(run.status, 1);
 	assert.match(run.stderr, /^ {2}node_modules\/@earendil-works\/pi-ai: a registry/m);
 });
+
+test("stale top-level override in package-lock.json fails (hono regression)", () => {
+	const run = check(
+		copyRepo((lock) => {
+			lock.packages["node_modules/hono"] = {
+				...lock.packages["node_modules/hono"],
+				version: "4.13.18",
+			};
+		}),
+	);
+	assert.equal(run.status, 1);
+	assert.match(run.stderr, /override hono: package\.json overrides pins 4\.13\.28, package-lock\.json has node_modules\/hono at 4\.13\.18/);
+});
+
+test("stale nested override in package-lock.json fails (gondolin > undici)", () => {
+	const run = check(
+		copyRepo((lock) => {
+			lock.packages["node_modules/@earendil-works/gondolin/node_modules/undici"] = {
+				...lock.packages["node_modules/@earendil-works/gondolin/node_modules/undici"],
+				version: "6.29.0",
+			};
+		}),
+	);
+	assert.equal(run.status, 1);
+	assert.match(
+		run.stderr,
+		/override @earendil-works\/gondolin > undici: package\.json overrides pins 6\.29\.1, package-lock\.json resolves node_modules\/@earendil-works\/gondolin\/node_modules\/undici at 6\.29\.0/,
+	);
+});
+
+test("missing nested override falling through to wrong hoisted version fails (miniflare > undici)", () => {
+	const run = check(
+		copyRepo((lock) => {
+			delete lock.packages["node_modules/miniflare/node_modules/undici"];
+		}),
+	);
+	assert.equal(run.status, 1);
+	assert.match(
+		run.stderr,
+		/override miniflare > undici: package\.json overrides pins 7\.30\.2, package-lock\.json resolves node_modules\/undici at /,
+	);
+});
+
+test("workspace direct dependency pin is honored while unpinned drift fails (schema zod)", () => {
+	const run = check(
+		copyRepo((lock) => {
+			lock.packages["packages/schema/node_modules/zod"] = {
+				...lock.packages["packages/schema/node_modules/zod"],
+				version: "4.6.5",
+			};
+		}),
+	);
+	assert.equal(run.status, 1);
+	assert.match(
+		run.stderr,
+		/override zod: package\.json overrides pins 4\.6\.6, package-lock\.json has packages\/schema\/node_modules\/zod at 4\.6\.5/,
+	);
+});
