@@ -20,17 +20,22 @@ three tiers of memory, none of which summarize your work away:
   the input budget, the engine cuts at a turn boundary so it falls to 45%, and the oldest
   messages leave the model's view. The cut persists, which keeps the provider's prompt
   cache, and the session rides in a healthy band instead of pinned near 100%, which suits
-  the many models that degrade past ~70–80% utilization. On cost it is slightly higher, not a
-  saving: in the [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench) `0.10.0` held-out
-  matched-length study (`penpi-0100-heldout-matched-20261202`, 28 of 30 kept pairs at matched
-  `35.0` vs. `35.0` filler steps on a fresh 30-session seed, `deepseek/deepseek-v4.1-flash-1017`
-  Pearl Research `fp4` at a declared `200k` window, `engine-only.ts` with Penfield memory off),
-  PENpi achieved **100.0% (280/280)** vs. stock Pi v1.6.0's **75.7% (212/280)** exact fact recall
-  (**+24.3 pts**, session-level paired t `[+20.4, +28.2]`; normalized **100.0%** vs. **80.4%**;
-  without `f09` **100.0%** vs. **77.4%**), **100.0% (56/56)** task success & rule compliance in
-  both arms, and **0** compactions/summaries/warnings at **+11.3%** billed session cost
-  (`$0.1117` vs. `$0.1003`/unit) and **−13.3%** wall time (`446.6 s` vs. `515.4 s`). Raw study
-  tarballs and full caveats live in [PENpi-bench](https://github.com/penfieldlabs/PENpi-bench).
+  the many models that degrade past ~70–80% utilization. On cost at the same 200k cap it is
+  slightly higher, not a saving: in the [PENpi-bench `v0.2.0`](https://github.com/penfieldlabs/PENpi-bench/releases/tag/v0.2.0)
+  primary study (`v3-twostep-r3`, synthetic recall sessions, `n=20`, matched `34+42` steps,
+  `deepseek/deepseek-v4.1-flash-1017` Pearl Research `fp4`, imposed `200k` declared window on a
+  native-1M model, `engine-only.ts` with Penfield memory disabled), PENpi v0.11.1 achieved **99.4% (159/160)** vs. Pi v1.10.0's
+  **28.1% (45/160)** exact recall (**+71.3 pts**, bootstrap 95% CI `[+63.8, +78.8]`, `20–0–0`
+  sessions, `0/320` void; within Pi's 2,000-char summarizer horizon: **116/117 [99.1%]** vs.
+  **44/117 [37.6%]**, **+61.5 pts**), **40/40** vs. **39/40** task success & module compliance,
+  and **0** compactions/summaries at **+8.6%** billed cost (`$0.2271` vs. `$0.2092`/session) and
+  **−17.9%** total wall time (`895.0 s` vs. `1,090.6 s`; **−19.5%** interactive). Without the
+  `200k` cap (`stock1m`, `n=15`), Pi v1.10.0 (native 1M) ran `0` compactions and achieved
+  **105/105 (100%)** exact vs. PENpi `200k`'s **102/105 (97.1%)** exact (`105/105` normalized tie)
+  at **~57.0%** higher cost and `2.83×` prompt tokens (PENpi **~36.3%** lower cost, `64.7%` fewer
+  prompt tokens under `91.3–97.5%` cache-read reuse). v0.11.2 has the same context engine as the
+  benchmarked v0.11.1. Raw tarballs, all four studies, and full caveats live in the
+  [PENpi-bench `v0.2.0` release](https://github.com/penfieldlabs/PENpi-bench/releases/tag/v0.2.0).
   A header after each cut carries your
   earlier messages verbatim and says how to get the rest back
   (`context_search` / `context_recall`). See [docs/CONTEXT_ENGINE.md](docs/CONTEXT_ENGINE.md).
