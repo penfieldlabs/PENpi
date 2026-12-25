@@ -244,6 +244,7 @@ if (failures.length > 0) {
 	for (const f of failures) console.error(`  ${f}`);
 	console.error("");
 	console.error("Lockfile drift:   npm install --package-lock-only --ignore-scripts");
+	console.error("Override drift:   npm update <package> --package-lock-only --ignore-scripts");
 	console.error("Manifest drift:   npm run version:minor  (never edit versions by hand)");
 	console.error("Handshake/CHANGELOG: edit the literal/section to match package.json");
 	process.exit(1);
