@@ -116,7 +116,7 @@ reachable. Use `PENPI_DEBUG=1` to see hook activity.
 
 ### 1. Device-code login
 ```bash
-PENPI_DEBUG=1 node packages/coding-agent/dist/cli.js -a --provider zai --model glm-5.2
+PENPI_DEBUG=1 ./pi-test.sh --provider zai --model glm-5.2
 # in pi:
 /penpi login
 ```

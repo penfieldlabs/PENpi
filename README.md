@@ -56,7 +56,7 @@ the window forward instead of summarizing. See [ADR 0032](docs/adr/0032-context-
 
 ## How it works
 
-PENpi is a Pi **extension** (`.pi/extensions/penpi/`) plus a minimal set of fork-level defaults (compaction off, `cacheWarming: "off"`, `enableInstallTelemetry: false`).
+PENpi is a Pi **extension** (`.pi/extensions/penpi/`) plus a minimal set of fork-level defaults (compaction off, `cacheWarming: "off"`).
 
 **The automatic layer — memory hooks plus the context engine:**
 
