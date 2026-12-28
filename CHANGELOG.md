@@ -1257,11 +1257,11 @@ process fixes found while gating this release.
   not `console.error`: 0.2.0 moved routine FIFO logging behind `PENPI_DEBUG=1` because
   unconditional writes interleave with the TUI frame.
 - **`scripts/make-review-archive.sh`** builds review and release archives from `git archive`
-  — tracked files only. The previous `zip -r . -x <denylist>` approach shipped 423 `.git`
-  entries and two ignored 391 KB session HTML exports, because a denylist only excludes what
-  you remember to name. Refuses a dirty tree, asserts against a forbidden-content list, and
-  embeds an `ARCHIVE_MANIFEST.json` recording the commit, since `git archive` correctly omits
-  `.git` and a recipient would otherwise have no way to identify the source.
+  — tracked files only — instead of denylist-based `zip -r . -x ...` exclusions, which can
+  miss untracked or ignored local files. Refuses a dirty tree, asserts against a
+  forbidden-content list, and embeds an `ARCHIVE_MANIFEST.json` recording the commit, since
+  `git archive` correctly omits `.git` and a recipient would otherwise have no way to
+  identify the source.
 - **Clean-profile component tests** for the MCP ordering: an empty
   `PI_CODING_AGENT_DIR` with no `mcp.json` and no metadata cache, asserting PENpi writes a
   lazy Penfield entry and publishes the bearer token during `session_start`, and that

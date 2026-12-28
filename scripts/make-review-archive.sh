@@ -3,10 +3,9 @@
 # Build a review/release archive from TRACKED FILES ONLY, then assert it contains
 # nothing that should never leave the repository.
 #
-# Why this exists: review archives were previously built with `zip -r . -x <denylist>`.
-# A denylist only excludes what you thought to name, so the archive shipped 423 .git
-# entries and two ignored 391 KB session HTML exports containing conversation data.
-# `git archive` inverts that — it emits exactly what is committed, so untracked and
+# Why this exists: denylist-based `zip -r . -x ...` archives only exclude what you
+# remember to list, so untracked or ignored local files can accidentally slip in.
+# `git archive` inverts that — it emits only tracked files, so untracked and
 # ignored files cannot ride along by omission.
 #
 # Usage: scripts/make-review-archive.sh [ref] [output]
