@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installPenpiEngine } from "./engine/entry.ts";
 import penpi, {
 	BLOCKED_ADAPTER_EVENTS,
 	ERROR_TEXT_MAX,
@@ -2246,5 +2247,222 @@ describe("cross-account isolation and session cleanup", () => {
 			else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
 			rmSync(profile, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("compaction-enabled refusal gates authenticated startup and shutdown", () => {
+	function makeMultiHandlerFakePi(options: { compactionEnabled: boolean; flagValues?: Record<string, boolean> }) {
+		const handlers = new Map<string, Handler[]>();
+		const commands: Record<string, Handler> = {};
+		const tools: Record<string, unknown> = {};
+		const sent: unknown[] = [];
+		const entries: Array<{ t: string; d: unknown }> = [];
+		const pi = {
+			registerFlag: () => {},
+			getFlag: (n: string) => options.flagValues?.[n] ?? false,
+			registerCommand: (n: string, o: { handler: Handler }) => {
+				commands[n] = o.handler;
+			},
+			registerTool: (t: { name: string }) => {
+				tools[t.name] = t;
+			},
+			on: (e: string, h: Handler) => {
+				const list = handlers.get(e) ?? [];
+				list.push(h);
+				handlers.set(e, list);
+			},
+			sendMessage: (m: unknown) => sent.push(m),
+			appendEntry: (t: string, d: unknown) => entries.push({ t, d }),
+			sendUserMessage: () => {},
+			getSettings: () => ({ compaction: { enabled: options.compactionEnabled } }),
+			getThinkingLevel: () => "off",
+			events: {
+				emit: () => {},
+				on: () => () => {},
+			},
+		};
+		const emit = async (eventName: string, event: unknown, ctx: unknown) => {
+			for (const handler of handlers.get(eventName) ?? []) {
+				await handler(event, ctx);
+			}
+		};
+		return { pi, handlers, commands, tools, sent, entries, emit };
+	}
+
+	function makeEngineCtx(cwd: string) {
+		const notifies: Array<{ msg: string; level?: string }> = [];
+		const shutdownCalls: Array<unknown> = [];
+		const statuses: Array<{ key: string; text: string | undefined }> = [];
+		const ctx = {
+			cwd,
+			model: {
+				provider: "faux",
+				id: "faux-1",
+				api: "anthropic-messages",
+				contextWindow: 200_000,
+				maxTokens: 16_384,
+			},
+			modelRegistry: { find: () => undefined },
+			sessionManager: {
+				getBranch: () => [],
+				getEntries: () => [],
+				getSessionDir: () => cwd,
+			},
+			ui: {
+				notify: (msg: string, level?: string) => notifies.push({ msg, level }),
+				setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
+			},
+			shutdown: (opts?: unknown) => shutdownCalls.push(opts),
+			getContextUsage: () => undefined,
+			reload: async () => {},
+		};
+		return { ctx, notifies, shutdownCalls, statuses };
+	}
+
+	async function runAuthenticatedLifecycle(options: {
+		globalCompactionEnabled: boolean;
+		sessionCompactionEnabled: boolean;
+		mcpLifecycle: "lazy" | "eager";
+		saveContextOnShutdown: boolean;
+	}) {
+		const profile = mkdtempSync(join(tmpdir(), "penpi-refusal-auth-"));
+		const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = profile;
+		writeFileSync(
+			join(profile, "settings.json"),
+			JSON.stringify({
+				compaction: { enabled: options.globalCompactionEnabled },
+				penpi: {
+					mcpLifecycle: options.mcpLifecycle,
+					saveContextOnShutdown: options.saveContextOnShutdown,
+				},
+			}),
+		);
+		const f = makeMultiHandlerFakePi({ compactionEnabled: options.sessionCompactionEnabled });
+		const stub = makeStubClient({ auth: true });
+		const ensureMcpEntry = vi.fn(() => join(profile, "mcp.json"));
+		const adapterConfigs: Array<Record<string, unknown>> = [];
+		const adapterEvents: string[] = [];
+		const { ctx, notifies, shutdownCalls } = makeEngineCtx(profile);
+
+		try {
+			await penpiCore(f.pi as never, {
+				makeClient: () => stub.client,
+				ensureMcpEntry,
+				installEngine: (pi) => installPenpiEngine(pi, { registerCommand: false }),
+				installAdapter: async (adapterPi, config) => {
+					adapterConfigs.push(config as unknown as Record<string, unknown>);
+					adapterPi.registerCommand("mcp", {
+						description: "MCP status",
+						handler: async () => {},
+					});
+					adapterPi.on("session_start", async () => {
+						adapterEvents.push("session_start");
+					});
+					adapterPi.on("session_shutdown", async () => {
+						adapterEvents.push("session_shutdown");
+					});
+				},
+			});
+
+			const jwtAfterLoad = process.env.PENFIELD_JWT;
+			await f.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+			const jwtAfterStart = process.env.PENFIELD_JWT;
+
+			const beforeEvent = { systemPromptOptions: { sections: {} as Record<string, string> } };
+			await f.emit("context", { type: "context", messages: [] }, ctx);
+			await f.emit("before_agent_start", beforeEvent, ctx);
+			await f.emit("agent_end", { type: "agent_end", messages: [] }, ctx);
+			await f.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
+
+			return {
+				stub,
+				ensureMcpEntry,
+				adapterConfigs,
+				adapterEvents,
+				commands: f.commands,
+				entries: f.entries,
+				notifies,
+				shutdownCalls,
+				jwtAfterLoad,
+				jwtAfterStart,
+				briefing: beforeEvent.systemPromptOptions.sections["penpi-memory"],
+			};
+		} finally {
+			if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+			rmSync(profile, { recursive: true, force: true });
+		}
+	}
+
+	it.each(["lazy", "eager"] as const)(
+		"skips orient, JWT publication, mcp.json writes, penpi-state, adapter hooks, and saveContext when compaction.enabled is true (%s lifecycle)",
+		async (mcpLifecycle) => {
+			const res = await runAuthenticatedLifecycle({
+				globalCompactionEnabled: true,
+				sessionCompactionEnabled: true,
+				mcpLifecycle,
+				saveContextOnShutdown: true,
+			});
+
+			expect(res.shutdownCalls).toHaveLength(1);
+			expect(res.notifies.some((n) => n.level === "error" && n.msg.includes("compaction.enabled"))).toBe(true);
+			expect(res.commands.mcp, "/mcp stays registered so Pi's built-in MCP remains off").toBeTypeOf("function");
+			expect(res.adapterConfigs).toHaveLength(1);
+			expect((res.adapterConfigs[0]?.mcpServers as { penfield?: { lifecycle?: string } })?.penfield?.lifecycle).toBe(
+				"lazy",
+			);
+			expect(res.jwtAfterLoad).toBeUndefined();
+			expect(res.jwtAfterStart).toBeUndefined();
+			expect(res.stub.client.getAccessToken).not.toHaveBeenCalled();
+			expect(res.stub.client.connect).not.toHaveBeenCalled();
+			expect(res.stub.client.awaken).not.toHaveBeenCalled();
+			expect(res.stub.client.reflect).not.toHaveBeenCalled();
+			expect(res.stub.client.saveContext).not.toHaveBeenCalled();
+			expect(res.ensureMcpEntry).not.toHaveBeenCalled();
+			expect(res.entries.filter((e) => e.t === "penpi-state")).toEqual([]);
+			expect(res.adapterEvents).toEqual([]);
+			expect(res.briefing).toBeUndefined();
+		},
+	);
+
+	it("preserves full authenticated orientation, adapter hooks, and saveContext when compaction.enabled is false", async () => {
+		const res = await runAuthenticatedLifecycle({
+			globalCompactionEnabled: false,
+			sessionCompactionEnabled: false,
+			mcpLifecycle: "lazy",
+			saveContextOnShutdown: true,
+		});
+
+		expect(res.shutdownCalls).toEqual([]);
+		expect(res.jwtAfterStart).toBe("jwt-token");
+		expect(res.stub.client.connect).toHaveBeenCalledTimes(1);
+		expect(res.stub.client.awaken).toHaveBeenCalledTimes(1);
+		expect(res.stub.client.reflect).toHaveBeenCalledTimes(1);
+		expect(res.stub.client.saveContext).toHaveBeenCalledTimes(1);
+		expect(res.ensureMcpEntry).toHaveBeenCalledTimes(1);
+		expect(res.entries.some((e) => e.t === "penpi-state")).toBe(true);
+		expect(res.adapterEvents).toEqual(["session_start", "session_shutdown"]);
+		expect(res.briefing).toContain("BRIEFING-TEXT");
+	});
+
+	it("allows normal session_start orientation when global compaction.enabled is true (eager) but trusted project overrides it to false", async () => {
+		const res = await runAuthenticatedLifecycle({
+			globalCompactionEnabled: true,
+			sessionCompactionEnabled: false,
+			mcpLifecycle: "eager",
+			saveContextOnShutdown: true,
+		});
+
+		// Downgraded to lazy at load time (no load-time JWT), then oriented normally once session_start sees compaction.enabled === false.
+		expect(res.jwtAfterLoad).toBeUndefined();
+		expect(res.shutdownCalls).toEqual([]);
+		expect(res.jwtAfterStart).toBe("jwt-token");
+		expect(res.stub.client.connect).toHaveBeenCalledTimes(1);
+		expect(res.stub.client.awaken).toHaveBeenCalledTimes(1);
+		expect(res.stub.client.reflect).toHaveBeenCalledTimes(1);
+		expect(res.stub.client.saveContext).toHaveBeenCalledTimes(1);
+		expect(res.ensureMcpEntry).toHaveBeenCalledTimes(1);
+		expect(res.adapterEvents).toEqual(["session_start", "session_shutdown"]);
 	});
 });
