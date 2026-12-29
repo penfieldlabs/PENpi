@@ -39,7 +39,7 @@ export interface PrintModeOptions {
  */
 function finalAnswerParts(messages: readonly AgentMessage[], runStart: number): AssistantMessage[] {
 	let last = messages.length - 1;
-	if (messages[last]?.role !== "assistant") return [];
+	if (last < runStart || messages[last]?.role !== "assistant") return [];
 	let promptIndex = runStart;
 	while (promptIndex < messages.length && messages[promptIndex]?.role !== "user") promptIndex++;
 	const parts = [messages[last] as AssistantMessage];
@@ -63,6 +63,10 @@ function finalAnswerParts(messages: readonly AgentMessage[], runStart: number): 
 export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: PrintModeOptions): Promise<number> {
 	const { mode, messages = [], initialMessage, initialImages } = options;
 	let exitCode = 0;
+	let shutdownRequested = false;
+	let shutdownExitCode = 0;
+	let shutdownError: string | undefined;
+	let runStart = 0;
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
@@ -147,10 +151,20 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					await session.reload();
 				},
 			},
+			shutdownHandler: (shutdownOptions) => {
+				shutdownRequested = true;
+				if (typeof shutdownOptions?.exitCode === "number" && shutdownOptions.exitCode !== 0) {
+					shutdownExitCode = shutdownOptions.exitCode;
+				}
+				if (shutdownOptions?.error && shutdownError === undefined) {
+					shutdownError = shutdownOptions.error;
+				}
+			},
 			onError: (err) => {
 				console.error(`Extension error (${err.extensionPath}): ${err.error}`);
 			},
 		});
+		runStart = session.state.messages.length;
 	};
 
 	try {
@@ -162,13 +176,25 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		}
 
 		await rebindSession();
+		if (shutdownRequested) {
+			if (shutdownError) {
+				console.error(shutdownError);
+			}
+			return shutdownExitCode;
+		}
 
-		let runStart = session.state.messages.length;
 		if (initialMessage) {
+			runStart = session.state.messages.length;
 			await session.prompt(initialMessage, { images: initialImages });
 		}
 
 		for (const message of messages) {
+			if (shutdownRequested) {
+				if (shutdownError) {
+					console.error(shutdownError);
+				}
+				return shutdownExitCode;
+			}
 			runStart = session.state.messages.length;
 			await session.prompt(message);
 		}
@@ -177,7 +203,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			const state = session.state;
 			const lastMessage = state.messages[state.messages.length - 1];
 
-			if (lastMessage?.role === "assistant") {
+			if (state.messages.length > runStart && lastMessage?.role === "assistant") {
 				const assistantMsg = lastMessage as AssistantMessage;
 				if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
 					console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
@@ -201,6 +227,15 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 						exitCode = 1;
 					}
 				}
+			}
+		}
+
+		if (shutdownRequested) {
+			if (shutdownError) {
+				console.error(shutdownError);
+			}
+			if (shutdownExitCode !== 0 && exitCode === 0) {
+				exitCode = shutdownExitCode;
 			}
 		}
 

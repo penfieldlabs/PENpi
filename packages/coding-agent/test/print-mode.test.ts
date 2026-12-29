@@ -61,7 +61,7 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		emit: vi.fn(async () => {}),
 	};
 
-	const state = { messages: [assistantMessage] };
+	const state: { messages: AssistantMessage[] } = { messages: [] };
 
 	const session: FakeSession = {
 		sessionManager: { getHeader: () => undefined },
@@ -70,7 +70,9 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		extensionRunner,
 		bindExtensions: vi.fn(async () => {}),
 		subscribe: vi.fn(() => () => {}),
-		prompt: vi.fn(async () => {}),
+		prompt: vi.fn(async () => {
+			state.messages.push(assistantMessage);
+		}),
 		reload: vi.fn(async () => {}),
 	};
 
@@ -132,6 +134,7 @@ describe("runPrintMode", () => {
 
 		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
 			mode: "text",
+			initialMessage: "Say done",
 		});
 
 		expect(exitCode).toBe(1);
@@ -147,6 +150,7 @@ describe("runPrintMode", () => {
 
 		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
 			mode: "text",
+			initialMessage: "Say done",
 		});
 
 		expect(exitCode).toBe(1);

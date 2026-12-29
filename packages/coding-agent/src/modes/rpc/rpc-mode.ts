@@ -86,6 +86,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	// Extension shutdown requests (ctx.shutdown()) wait until input is attached, no command is
 	// being handled, and the session is idle. See checkShutdownRequested().
 	let shutdownRequested = false;
+	let shutdownExitCode = 0;
+	let shutdownError: string | undefined;
 	let shuttingDown = false;
 	let inputReady = false;
 	let activeCommands = 0;
@@ -361,8 +363,14 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					await session.reload();
 				},
 			},
-			shutdownHandler: () => {
+			shutdownHandler: (options) => {
 				shutdownRequested = true;
+				if (typeof options?.exitCode === "number" && options.exitCode !== 0) {
+					shutdownExitCode = options.exitCode;
+				}
+				if (options?.error && shutdownError === undefined) {
+					shutdownError = options.error;
+				}
 				// An idle session has no command response or agent_settled left to check the flag.
 				// Check on the next tick so the requesting handler finishes first.
 				setImmediate(checkShutdownRequested);
@@ -753,7 +761,10 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	 */
 	function checkShutdownRequested(): void {
 		if (!shutdownRequested || shuttingDown || !inputReady || activeCommands > 0 || !session.isIdle) return;
-		void shutdown();
+		if (shutdownError) {
+			console.error(shutdownError);
+		}
+		void shutdown(shutdownExitCode);
 	}
 
 	const handleInputLine = async (line: string) => {
@@ -811,6 +822,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				),
 			);
 			await waitForRawStdoutBackpressure();
+			checkShutdownRequested();
 		}
 	};
 

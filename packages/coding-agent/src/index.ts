@@ -168,6 +168,7 @@ export type {
 	SessionShutdownEvent,
 	SessionStartEvent,
 	SessionTreeEvent,
+	ShutdownOptions,
 	SlashCommandInfo,
 	SlashCommandSource,
 	SourceInfo,

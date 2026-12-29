@@ -97,6 +97,7 @@ import type {
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
+	ShutdownOptions,
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
@@ -679,6 +680,8 @@ export class InteractiveMode {
 
 	// Shutdown state
 	private shutdownRequested = false;
+	private shutdownExitCode = 0;
+	private shutdownError: string | undefined;
 
 	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
 	private readonly programStatus = new ProgramStatusReporter(
@@ -2245,8 +2248,8 @@ export class InteractiveMode {
 					await this.handleReloadCommand();
 				},
 			},
-			shutdownHandler: () => {
-				this.shutdownRequested = true;
+			shutdownHandler: (options) => {
+				this.recordShutdownRequest(options);
 				if (this.session.isIdle) {
 					void this.shutdown();
 				}
@@ -2508,8 +2511,8 @@ export class InteractiveMode {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			},
 			hasPendingMessages: () => this.session.pendingMessageCount > 0,
-			shutdown: () => {
-				this.shutdownRequested = true;
+			shutdown: (options) => {
+				this.recordShutdownRequest(options);
 			},
 			getContextUsage: () => this.session.getContextUsage(),
 			compact: (options) => {
@@ -4622,17 +4625,23 @@ export class InteractiveMode {
 		this.stop();
 		await this.runtimeHost.dispose();
 
-		const resumeCommand = formatResumeCommand(this.sessionManager);
-		if (resumeCommand) {
-			// Own line so the command can be selected with a triple-click (#12237).
-			process.stdout.write(`${chalk.dim("To resume this session:")}\n${resumeCommand}\n`);
+		if (this.shutdownError) {
+			console.error(this.shutdownError);
+		}
+
+		if (this.shutdownExitCode === 0) {
+			const resumeCommand = formatResumeCommand(this.sessionManager);
+			if (resumeCommand) {
+				// Own line so the command can be selected with a triple-click (#12237).
+				process.stdout.write(`${chalk.dim("To resume this session:")}\n${resumeCommand}\n`);
+			}
 		}
 
 		await flushStdout();
 		// dispose() only starts killing a running `!` command, which on Windows loses the race with
 		// exit. After the last await, so it also catches a shell spawned after the abort.
 		killTrackedDetachedChildren();
-		process.exit(0);
+		process.exit(this.shutdownExitCode);
 	}
 
 	/**
@@ -4701,6 +4710,16 @@ export class InteractiveMode {
 			console.error(`\n${this.crashReportInstructions()}`);
 		}
 		process.exit(1);
+	}
+
+	private recordShutdownRequest(options?: ShutdownOptions): void {
+		this.shutdownRequested = true;
+		if (typeof options?.exitCode === "number" && options.exitCode !== 0) {
+			this.shutdownExitCode = options.exitCode;
+		}
+		if (options?.error && this.shutdownError === undefined) {
+			this.shutdownError = options.error;
+		}
 	}
 
 	/**

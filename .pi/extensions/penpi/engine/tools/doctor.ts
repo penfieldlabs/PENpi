@@ -1,4 +1,4 @@
-import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
 import type { EngineCore } from "../core.ts";
 import { REPLAY_CHECK_PAIRS } from "../detector.ts";
 import { kTokens, pushBounded, STATE_TYPE } from "../options.ts";
@@ -214,6 +214,12 @@ export function installDoctor(core: EngineCore): void {
 	core.refusal = refusal;
 
 	pi.on("input", (event, ctx) => {
+		if (opts.onCompactionEnabled === "fail" && (st.refused || compactionEnabled())) {
+			st.refused = true;
+			stats.refused = true;
+			ctx.ui.notify(refusal, "error");
+			return { action: "handled" as const, error: refusal } as InputEventResult;
+		}
 		// Remember where the input came from; the user message it becomes is matched at message_end.
 		if (event.source === "interactive" || event.source === "rpc" || event.source === "extension") {
 			// D7: an input given while idle becomes its user message before the next input arrives, unless an
@@ -223,11 +229,6 @@ export function installDoctor(core: EngineCore): void {
 			const kept = queued ? st.pendingInputs : st.pendingInputs.filter((p) => p.queued);
 			st.pendingInputs = [...kept.slice(-31), { source: event.source, text: event.text ?? "", queued }];
 		}
-		if (opts.onCompactionEnabled !== "fail") return undefined;
-		if (!st.refused && !compactionEnabled()) return undefined;
-		st.refused = true;
-		stats.refused = true;
-		ctx.ui.notify(refusal, "error");
-		return { action: "handled" };
+		return undefined;
 	});
 }

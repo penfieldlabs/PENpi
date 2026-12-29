@@ -268,6 +268,7 @@ describe("print mode refusal and stale assistant output protection", () => {
 			extensionFactories: [penpiEngine],
 		});
 		try {
+			const messagesBefore = fresh.session.state.messages.length;
 			const result = await capturePrintMode(fresh.runtimeHost, {
 				mode: "text",
 				initialMessage: "hello",
@@ -277,7 +278,8 @@ describe("print mode refusal and stale assistant output protection", () => {
 			expect(result.stdout).toBe("");
 			expect(result.stderr.join("\n")).toContain("compaction.enabled");
 			expect(fresh.faux.callCount).toBe(0);
-			expect(fresh.session.state.messages).toHaveLength(0);
+			expect(fresh.session.state.messages).toHaveLength(messagesBefore);
+			expect(fresh.session.state.messages.filter((m) => m.role !== "system")).toHaveLength(0);
 			expect(fresh.sessionManager.getEntries()).toHaveLength(0);
 		} finally {
 			fresh.cleanup();
@@ -291,6 +293,7 @@ describe("print mode refusal and stale assistant output protection", () => {
 			extensionFactories: [penpiEngine],
 		});
 		try {
+			const messagesBefore = fresh.session.state.messages.length;
 			const result = await capturePrintMode(fresh.runtimeHost, {
 				mode: "json",
 				initialMessage: "hello",
@@ -302,7 +305,8 @@ describe("print mode refusal and stale assistant output protection", () => {
 			expect(records).toHaveLength(1);
 			expect(records[0]?.type).toBe("session");
 			expect(fresh.faux.callCount).toBe(0);
-			expect(fresh.session.state.messages).toHaveLength(0);
+			expect(fresh.session.state.messages).toHaveLength(messagesBefore);
+			expect(fresh.session.state.messages.filter((m) => m.role !== "system")).toHaveLength(0);
 			expect(fresh.sessionManager.getEntries()).toHaveLength(0);
 		} finally {
 			fresh.cleanup();
@@ -350,9 +354,11 @@ describe("print mode refusal and stale assistant output protection", () => {
 		});
 		try {
 			await fixture.session.bindExtensions({});
+			const messagesBefore = fixture.session.state.messages.length;
 			await expect(fixture.session.prompt("hello")).rejects.toThrow("refused by policy");
 			expect(fixture.faux.callCount).toBe(0);
-			expect(fixture.session.state.messages).toHaveLength(0);
+			expect(fixture.session.state.messages).toHaveLength(messagesBefore);
+			expect(fixture.session.state.messages.filter((m) => m.role !== "system")).toHaveLength(0);
 			expect(fixture.sessionManager.getEntries()).toHaveLength(0);
 		} finally {
 			fixture.cleanup();

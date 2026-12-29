@@ -178,6 +178,8 @@ export interface EngineHandle {
 	log: (line: string) => void;
 	/** A line the host adds to `/penpi doctor`, rendered each time doctor runs. */
 	addDoctorLine: (render: () => string) => void;
+	/** Whether the engine refused to run (e.g. P5: compaction.enabled is not false). */
+	isRefused: () => boolean;
 }
 
 export function createContextEngine(
@@ -259,6 +261,7 @@ export function createContextEngine(
 			addDoctorLine: (render) => {
 				core.hostDoctorLines.push(render);
 			},
+			isRefused: () => st.refused,
 			capSection: (name, fraction, maxTokens, recompose) => {
 				core.cappedSections.set(name, { fraction, maxTokens, recompose });
 			},

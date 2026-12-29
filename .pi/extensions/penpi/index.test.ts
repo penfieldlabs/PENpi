@@ -132,6 +132,7 @@ function withRefresh(clientOver: Record<string, any>, flags: Record<string, bool
 			capSection: () => {},
 			log: (line: string) => logLines.push(line),
 			addDoctorLine: (render: () => string) => doctorLines.push(render),
+			isRefused: () => false,
 		}),
 	});
 	return { ...f, stub, setSectionAtNextCut, logLines, doctor: () => doctorLines.map((render) => render()) };
@@ -716,6 +717,7 @@ describe("/penpi login command", () => {
 				capSection: () => {},
 				log: () => {},
 				addDoctorLine: () => {},
+				isRefused: () => false,
 			}),
 		});
 		const { ctx } = makeCtx();
@@ -1881,6 +1883,7 @@ describe("cross-account isolation and session cleanup", () => {
 					capSection: () => {},
 					log: () => {},
 					addDoctorLine: () => {},
+					isRefused: () => false,
 				}),
 			});
 			const { ctx } = makeCtx();
@@ -1987,6 +1990,7 @@ describe("cross-account isolation and session cleanup", () => {
 					capSection: () => {},
 					log: () => {},
 					addDoctorLine: () => {},
+					isRefused: () => false,
 				}),
 			});
 			const baseCtx = makeCtx();

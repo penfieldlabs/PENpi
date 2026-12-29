@@ -30,7 +30,13 @@ import { getCurrentSystemMessage, type Message } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { PenfieldConfig } from "./config.ts";
-import { BRIEFING_SECTION, resolveMcpLifecycle, resolvePenfieldConfig, resolvePenpiConfig } from "./config.ts";
+import {
+	BRIEFING_SECTION,
+	globalCompactionEnabled,
+	resolveMcpLifecycle,
+	resolvePenfieldConfig,
+	resolvePenpiConfig,
+} from "./config.ts";
 import { installPenpiEngine } from "./engine/entry.ts";
 import type { EngineHandle } from "./engine/index.ts";
 import { type AdapterConfig, buildAdapterConfig, ensurePenfieldMcpEntry, JWT_ENV } from "./mcp-config.ts";
@@ -298,7 +304,11 @@ export const BLOCKED_ADAPTER_EVENTS: ReadonlySet<string> = new Set([
  * release adds cannot pass unnoticed. Its `emit` (status, tool approval) passes. `onCommand` sees each command the
  * adapter registers, so PENpi knows whether `/mcp` exists.
  */
-export function withoutPiMcpServers(pi: ExtensionAPI, onCommand?: (name: string) => void): ExtensionAPI {
+export function withoutPiMcpServers(
+	pi: ExtensionAPI,
+	onCommand?: (name: string) => void,
+	isRefused?: () => boolean,
+): ExtensionAPI {
 	const events: ExtensionAPI["events"] = {
 		emit: (channel, data) => pi.events.emit(channel, data),
 		on: () => () => {},
@@ -307,11 +317,22 @@ export function withoutPiMcpServers(pi: ExtensionAPI, onCommand?: (name: string)
 		onCommand?.(name);
 		return pi.registerCommand(name, options);
 	};
+	const on: ExtensionAPI["on"] | undefined = isRefused
+		? (((event: string, handler: (...args: unknown[]) => unknown) =>
+				(pi.on as (event: string, handler: (...args: unknown[]) => unknown) => unknown)(
+					event,
+					(...args: unknown[]) => {
+						if (isRefused()) return undefined;
+						return handler(...args);
+					},
+				)) as ExtensionAPI["on"])
+		: undefined;
 	return new Proxy(pi, {
 		get: (target, key, receiver) => {
 			if (PI_MCP_SERVER_MEMBERS.has(key)) return undefined;
 			if (key === "events") return events;
 			if (key === "registerCommand") return registerCommand;
+			if (key === "on" && on) return on;
 			return Reflect.get(target, key, receiver);
 		},
 		has: (target, key) => !PI_MCP_SERVER_MEMBERS.has(key) && Reflect.has(target, key),
@@ -596,11 +617,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// Keep the shared JWT fresh for the conscious layer (adapter re-reads it on
 	// reconnect). Fire-and-forget; cheap thanks to token cache + single-flight.
 	pi.on("context", async () => {
+		if (engine?.isRefused()) return;
 		refreshSharedToken();
 	});
 
 	// The orientation briefing as a system prompt section (see `orientation`). Raw mode or logout clears it.
 	pi.on("before_agent_start", (event) => {
+		if (engine?.isRefused()) return;
 		if (orientation !== undefined) event.systemPromptOptions.sections[BRIEFING_SECTION] = orientation;
 		else delete event.systemPromptOptions.sections[BRIEFING_SECTION];
 	});
@@ -608,7 +631,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// Refresh Penfield memory after a run when memory was mutated, recovery/healing is needed,
 	// or the refresh cooldown has elapsed; skip redundant RPCs on zero-delta turns.
 	pi.on("agent_end", (event, ctx) => {
-		if (!engine) return;
+		if (!engine || engine.isRefused()) return;
 		if (!shouldInject()) return;
 		const healing = orientation === undefined && !healed;
 		if (healing && !orientFailed) return;
@@ -710,6 +733,12 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	pi.on("session_start", async (event, ctx) => {
 		// The load pass is over — let a later /reload register PENpi again.
 		disarmDuplicateGuard();
+		if (engine?.isRefused()) {
+			await client?.disconnect();
+			client = undefined;
+			delete process.env[JWT_ENV];
+			return;
+		}
 		const reason = (event as { reason?: string }).reason ?? "start";
 		if (debug) console.error(`[PENpi] loaded (session_start: ${reason})`);
 		noLogin = false;
@@ -824,8 +853,9 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		// D21: no refresh writes once shutdown begins, including one that finishes during save_context.
 		refreshGeneration++;
 		try {
-			// Skip save on hot-reload (it immediately re-runs session_start); checkpoint real exits.
+			// Skip save on hot-reload (it immediately re-runs session_start) or refused sessions; checkpoint real exits.
 			if (
+				!engine?.isRefused() &&
 				client?.connected &&
 				penpiCfg.saveContextOnShutdown &&
 				reason !== "reload" &&
@@ -864,9 +894,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	if (deps.installAdapter) {
 		const installAdapter = deps.installAdapter;
 		let adapterRegisteredMcp = false;
-		const adapterPi = withoutPiMcpServers(pi, (name) => {
-			if (name === "mcp") adapterRegisteredMcp = true;
-		});
+		const adapterPi = withoutPiMcpServers(
+			pi,
+			(name) => {
+				if (name === "mcp") adapterRegisteredMcp = true;
+			},
+			() => engine?.isRefused() === true,
+		);
 		// without the adapter's `/mcp`, Pi 1.4 would load its built-in MCP (a trusted project's .pi/mcp.json).
 		const unavailable = (problem: string): void => {
 			adapterProblems.push(`${problem}; no MCP server runs, Penfield's included`);
@@ -888,6 +922,16 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			adapterProblems.push(
 				`ignoring the global MCP config: ${built.warning}; only the Penfield server is configured when authenticated`,
 			);
+		}
+		if (
+			engine?.options.onCompactionEnabled === "fail" &&
+			globalCompactionEnabled() &&
+			built.config.mcpServers.penfield
+		) {
+			const penfield = built.config.mcpServers.penfield as { lifecycle?: string };
+			if (penfield.lifecycle === "eager" || penfield.lifecycle === "keep-alive") {
+				built.config.mcpServers.penfield = { ...penfield, lifecycle: "lazy" };
+			}
 		}
 		return (async () => {
 			await publishTokenBeforeAdapter(built.config, adapterCfg);

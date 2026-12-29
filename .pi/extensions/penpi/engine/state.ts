@@ -576,7 +576,10 @@ export function installState(core: EngineCore): void {
 		st.refused = true;
 		stats.refused = true;
 		ctx.ui.notify(core.refusal, "error");
-		ctx.shutdown();
+		(ctx.shutdown as (options?: { exitCode?: number; error?: string }) => void)({
+			exitCode: 1,
+			error: core.refusal,
+		});
 	});
 	pi.on("session_tree", (_event, ctx) => syncBranchState(ctx));
 }

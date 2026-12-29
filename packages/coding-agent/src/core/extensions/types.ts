@@ -348,6 +348,13 @@ export interface CompactOptions {
 	onError?: (error: Error) => void;
 }
 
+export interface ShutdownOptions {
+	/** Process exit code requested by the extension (defaults to 0). */
+	exitCode?: number;
+	/** Diagnostic message to write to stderr when shutting down. */
+	error?: string;
+}
+
 /**
  * Context passed to extension event handlers.
  */
@@ -386,7 +393,7 @@ export interface ExtensionContext {
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
-	shutdown(): void;
+	shutdown(options?: ShutdownOptions): void;
 	/** Get current context usage for the active model. */
 	getContextUsage(): ContextUsage | undefined;
 	/** Trigger compaction without awaiting completion. */
@@ -1233,7 +1240,7 @@ export interface InputEvent {
 export type InputEventResult =
 	| { action: "continue" }
 	| { action: "transform"; text: string; images?: ImageContent[] }
-	| { action: "handled" };
+	| { action: "handled"; error?: string };
 
 // ============================================================================
 // Tool Events
@@ -2279,7 +2286,7 @@ export interface ExtensionContextActions {
 	getSignal: () => AbortSignal | undefined;
 	abort: () => void;
 	hasPendingMessages: () => boolean;
-	shutdown: () => void;
+	shutdown: (options?: ShutdownOptions) => void;
 	getContextUsage: () => ContextUsage | undefined;
 	compact: (options?: CompactOptions) => void;
 	getSystemPrompt: () => string;
