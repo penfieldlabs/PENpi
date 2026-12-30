@@ -108,15 +108,6 @@ export function loadPenpiSettings(): PenpiSettings {
 	return (readJson(globalPath)?.penpi as PenpiSettings | undefined) ?? {};
 }
 
-/**
- * Whether global ~/.pi/agent/settings.json explicitly enables compaction (`compaction.enabled === true`).
- * Reads only the global settings file, never a project `.pi/settings.json`.
- */
-export function globalCompactionEnabled(): boolean {
-	const globalPath = resolve(piAgentDir(), "settings.json");
-	return (readJson(globalPath)?.compaction as { enabled?: unknown } | undefined)?.enabled === true;
-}
-
 /** An environment variable's value, or undefined when unset or blank: `export X=` means unset. */
 function envValue(name: string): string | undefined {
 	const v = process.env[name]?.trim();

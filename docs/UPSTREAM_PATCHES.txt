@@ -213,7 +213,7 @@ packages/coding-agent/src/core/package-manager.ts	core patch: exact pins for man
 packages/coding-agent/src/core/settings-defaults.ts	core patch: compaction off and cacheWarming off by default (ADR 0032)
 packages/coding-agent/src/index.ts	core patch: export ShutdownOptions
 packages/coding-agent/src/modes/interactive/interactive-mode.ts	core patch: no upstream update banner (ADR 0019); honor extension shutdown exitCode and error
-packages/coding-agent/src/modes/print-mode.ts	core patch: print every continuation part (ADR 0032); guard against stale assistant output and honor extension shutdown exitCode/error
+packages/coding-agent/src/modes/print-mode.ts	core patch: track current-run assistant answer parts across continuations, compaction, and history replacement (ADR 0032); honor extension shutdown exitCode/error
 packages/coding-agent/src/modes/rpc/rpc-mode.ts	core patch: honor extension shutdown exitCode and error
 packages/coding-agent/src/utils/shell.ts	core patch: strip Penfield credentials from shell commands
 packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts	upstream test adapted to PENpi's compaction-off default
@@ -225,7 +225,7 @@ packages/coding-agent/test/penpi-http-proxy-held-connect.test.ts	PENpi test: a h
 packages/coding-agent/test/penpi-print-mode-continuation.test.ts	PENpi test against the real session
 packages/coding-agent/test/penpi-print-mode-refusal.test.ts	PENpi test against the real session
 packages/coding-agent/test/penpi-shell-env.test.ts	PENpi test against the real session
-packages/coding-agent/test/print-mode.test.ts	upstream test adapted so prompt appends the assistant message rather than pre-populating prior history
+packages/coding-agent/test/print-mode.test.ts	upstream test adapted so prompt emits message_end and appends the assistant message rather than pre-populating prior history
 packages/coding-agent/test/settings-manager-compaction.test.ts	upstream test adapted to PENpi's compaction-off default
 packages/coding-agent/test/settings-manager.test.ts	upstream test adapted to PENpi's cacheWarming-off default
 packages/coding-agent/test/suite/agent-session-boundaries.test.ts	upstream test adapted to PENpi's compaction-off default

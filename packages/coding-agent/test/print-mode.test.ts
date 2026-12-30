@@ -62,6 +62,7 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 	};
 
 	const state: { messages: AssistantMessage[] } = { messages: [] };
+	const listeners = new Set<(event: { type: "message_end"; message: AssistantMessage }) => void>();
 
 	const session: FakeSession = {
 		sessionManager: { getHeader: () => undefined },
@@ -69,9 +70,17 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		state,
 		extensionRunner,
 		bindExtensions: vi.fn(async () => {}),
-		subscribe: vi.fn(() => () => {}),
+		subscribe: vi.fn((listener: (event: { type: "message_end"; message: AssistantMessage }) => void) => {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		}),
 		prompt: vi.fn(async () => {
 			state.messages.push(assistantMessage);
+			for (const listener of listeners) {
+				listener({ type: "message_end", message: assistantMessage });
+			}
 		}),
 		reload: vi.fn(async () => {}),
 	};

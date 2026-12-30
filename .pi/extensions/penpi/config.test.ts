@@ -2,13 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	globalCompactionEnabled,
-	parseLoopbackMcpUrl,
-	resolveMcpLifecycle,
-	resolvePenfieldConfig,
-	resolvePenpiConfig,
-} from "./config.ts";
+import { parseLoopbackMcpUrl, resolveMcpLifecycle, resolvePenfieldConfig, resolvePenpiConfig } from "./config.ts";
 
 function clearPenpiEnv() {
 	for (const k of Object.keys(process.env)) if (k.startsWith("PENPI_")) delete process.env[k];
@@ -191,16 +185,6 @@ describe("penpi settings are global-only", () => {
 		writeProjectSettings({ displayBriefing: true });
 		expect(resolvePenpiConfig().displayBriefing).toBe(true);
 		expect(errors).toEqual([]);
-	});
-
-	it("globalCompactionEnabled reads only global settings.json and ignores project .pi/settings.json", () => {
-		expect(globalCompactionEnabled()).toBe(false);
-		writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ compaction: { enabled: true } }));
-		expect(globalCompactionEnabled()).toBe(false);
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { enabled: true } }));
-		expect(globalCompactionEnabled()).toBe(true);
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { enabled: false } }));
-		expect(globalCompactionEnabled()).toBe(false);
 	});
 });
 

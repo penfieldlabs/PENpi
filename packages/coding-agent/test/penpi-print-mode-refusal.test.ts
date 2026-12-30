@@ -487,6 +487,521 @@ describe("print mode refusal and stale assistant output protection", () => {
 			resumed.cleanup();
 		}
 	});
+
+	it("prints fresh assistant output when auto-compaction shrinks session.state.messages below initial length", async () => {
+		const dir = makeTempDir();
+		// Seed a multi-turn resumed session with enough content for prepareCompaction to find a cut point.
+		const pad = "prior-context ".repeat(40);
+		const seed = await createSessionFixture({
+			tempDir: dir,
+			responses: [`TURN 1 ${pad}`, `TURN 2 ${pad}`, `TURN 3 ${pad}`],
+			settings: { compaction: { enabled: false } },
+		});
+		let sessionFile: string;
+		let initialMessageCount: number;
+		try {
+			const seeded = await capturePrintMode(seed.runtimeHost, {
+				mode: "text",
+				initialMessage: `prompt 1 ${pad}`,
+				messages: [`prompt 2 ${pad}`, `prompt 3 ${pad}`],
+			});
+			expect(seeded.exitCode).toBe(0);
+			expect(seeded.stdout).toBe(`TURN 3 ${pad}\n`);
+			sessionFile = seed.sessionFile!;
+			initialMessageCount = seed.session.state.messages.length;
+			expect(initialMessageCount).toBeGreaterThanOrEqual(6);
+		} finally {
+			seed.cleanup();
+		}
+
+		// Compact via custom session_before_compact keeping only the latest turn's user+assistant,
+		// shrinking session.state.messages.length strictly below initialMessageCount.
+		let compacted = false;
+		const compactExtension: ExtensionFactory = (pi) => {
+			pi.on("session_before_compact", (event) => {
+				compacted = true;
+				const entries = event.branchEntries;
+				const lastUser = [...entries].reverse().find((e) => e.type === "message" && e.message.role === "user");
+				return {
+					compaction: {
+						summary: "Compacted earlier turns",
+						firstKeptEntryId: lastUser?.id ?? entries[entries.length - 1]!.id,
+						tokensBefore: 195_000,
+					},
+				};
+			});
+		};
+
+		const resumed = await createSessionFixture({
+			tempDir: dir,
+			sessionFile,
+			responses: [
+				{
+					text: "POST-COMPACTION FRESH ANSWER",
+					// Exceeds compaction threshold (200k window - 16k reserve = 184k) to trigger post-run threshold compaction.
+					usage: { input: 190_000, output: 100 },
+				},
+			],
+			settings: { compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 1 } },
+			extensionFactories: [compactExtension],
+		});
+		try {
+			const result = await capturePrintMode(resumed.runtimeHost, {
+				mode: "text",
+				initialMessage: "prompt 4",
+			});
+
+			expect(compacted, "auto-compaction must have run during the prompt").toBe(true);
+			expect(resumed.session.state.messages.length).toBeLessThanOrEqual(initialMessageCount);
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("POST-COMPACTION FRESH ANSWER\n");
+			expect(result.stderr).toEqual([]);
+		} finally {
+			resumed.cleanup();
+		}
+	});
+
+	it.each([
+		["error", { error: "compacted-run provider failure", stopReason: "error" as const }],
+		["length", { text: "partial after compaction", stopReason: "length" as const }],
+	])(
+		"reports fresh %s assistant stopReason and exits 1 even when compaction shrinks session.state.messages below initial length",
+		async (kind, response) => {
+			const dir = makeTempDir();
+			const pad = "prior-context ".repeat(40);
+			const seed = await createSessionFixture({
+				tempDir: dir,
+				responses: [
+					`TURN 1 ${pad}`,
+					`TURN 2 ${pad}`,
+					{ text: `TURN 3 ${pad}`, usage: { input: 190_000, output: 100 } },
+				],
+				settings: { compaction: { enabled: false } },
+			});
+			let sessionFile: string;
+			let initialMessageCount: number;
+			try {
+				await capturePrintMode(seed.runtimeHost, {
+					mode: "text",
+					initialMessage: `prompt 1 ${pad}`,
+					messages: [`prompt 2 ${pad}`, `prompt 3 ${pad}`],
+				});
+				sessionFile = seed.sessionFile!;
+				initialMessageCount = seed.session.state.messages.length;
+				expect(initialMessageCount).toBeGreaterThanOrEqual(6);
+			} finally {
+				seed.cleanup();
+			}
+
+			// Pre-prompt compaction shrinks the resumed history down to 1 compaction summary before the turn runs.
+			let compacted = false;
+			const compactExtension: ExtensionFactory = (pi) => {
+				pi.on("session_before_compact", (event) => {
+					compacted = true;
+					const lastEntry = event.branchEntries[event.branchEntries.length - 1]!;
+					return {
+						compaction: {
+							summary: "Compacted before prompt",
+							firstKeptEntryId: lastEntry.id,
+							tokensBefore: 190_000,
+						},
+					};
+				});
+			};
+
+			const resumed = await createSessionFixture({
+				tempDir: dir,
+				sessionFile,
+				responses: [response],
+				settings: { compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 1 } },
+				extensionFactories: [compactExtension],
+			});
+			try {
+				const result = await capturePrintMode(resumed.runtimeHost, {
+					mode: "text",
+					initialMessage: "prompt 4",
+				});
+
+				expect(compacted).toBe(true);
+				expect(resumed.session.state.messages.length).toBeLessThanOrEqual(initialMessageCount);
+				expect(result.exitCode).toBe(1);
+				if (kind === "error") {
+					expect(result.stdout).toBe("");
+					expect(result.stderr.join("\n")).toContain("compacted-run provider failure");
+				} else {
+					expect(result.stdout).toBe("partial after compaction\n");
+					expect(result.stderr.join("\n")).toContain("output token limit");
+				}
+			} finally {
+				resumed.cleanup();
+			}
+		},
+	);
+
+	it("prints fresh answer when history replacement shrinks session.state.messages, and never prints cloned/replaced history without a turn", async () => {
+		const dir = makeTempDir();
+		const seed = await createSessionFixture({
+			tempDir: dir,
+			responses: ["OLD 1", "OLD 2", "OLD 3"],
+			settings: { compaction: { enabled: false } },
+		});
+		let sessionFile: string;
+		let initialMessageCount: number;
+		try {
+			await capturePrintMode(seed.runtimeHost, {
+				mode: "text",
+				initialMessage: "p1",
+				messages: ["p2", "p3"],
+			});
+			sessionFile = seed.sessionFile!;
+			initialMessageCount = seed.session.state.messages.length;
+			expect(initialMessageCount).toBeGreaterThanOrEqual(6);
+		} finally {
+			seed.cleanup();
+		}
+
+		// Case 1: History replacement shrinks agent.state.messages during a prompt that DOES produce a fresh answer.
+		let sessionRef: AgentSession | undefined;
+		const shrinkDuringRun: ExtensionFactory = (pi) => {
+			pi.on("before_agent_start", () => {
+				if (sessionRef) {
+					sessionRef.agent.state.messages = sessionRef.agent.state.messages.slice(-1);
+				}
+			});
+		};
+		const shrunk = await createSessionFixture({
+			tempDir: dir,
+			sessionFile,
+			responses: ["FRESH AFTER HISTORY SHRINK"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [shrinkDuringRun],
+		});
+		sessionRef = shrunk.session;
+		try {
+			const result = await capturePrintMode(shrunk.runtimeHost, {
+				mode: "text",
+				initialMessage: "p4",
+			});
+			expect(shrunk.session.state.messages.length).toBeLessThanOrEqual(initialMessageCount);
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("FRESH AFTER HISTORY SHRINK\n");
+			expect(result.stderr).toEqual([]);
+		} finally {
+			shrunk.cleanup();
+		}
+
+		// Case 2: Extension replaces agent.state.messages with cloned pre-run messages and handles input without a turn.
+		let cloneSessionRef: AgentSession | undefined;
+		const cloneAndHandle: ExtensionFactory = (pi) => {
+			pi.on("input", () => {
+				if (cloneSessionRef) {
+					cloneSessionRef.agent.state.messages = cloneSessionRef.agent.state.messages.map((m) => ({ ...m }));
+				}
+				return { action: "handled" };
+			});
+		};
+		const cloned = await createSessionFixture({
+			tempDir: dir,
+			sessionFile,
+			responses: ["SHOULD NEVER RUN"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [cloneAndHandle],
+		});
+		cloneSessionRef = cloned.session;
+		try {
+			const result = await capturePrintMode(cloned.runtimeHost, {
+				mode: "text",
+				initialMessage: "clone-only",
+			});
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("");
+			expect(result.stderr).toEqual([]);
+			expect(cloned.faux.callCount).toBe(0);
+		} finally {
+			cloned.cleanup();
+		}
+	});
+
+	it("handles navigateTree without a turn (empty stdout) and navigateTree followed by a fresh turn (prints fresh answer)", async () => {
+		const dir = makeTempDir();
+		const seed = await createSessionFixture({
+			tempDir: dir,
+			responses: ["BRANCH ROOT ANSWER", "LATER ANSWER 1", "LATER ANSWER 2"],
+			settings: { compaction: { enabled: false } },
+		});
+		let sessionFile: string;
+		let initialMessageCount: number;
+		let firstAssistantEntryId: string;
+		try {
+			await capturePrintMode(seed.runtimeHost, {
+				mode: "text",
+				initialMessage: "p1",
+				messages: ["p2", "p3"],
+			});
+			sessionFile = seed.sessionFile!;
+			initialMessageCount = seed.session.state.messages.length;
+			const firstAssistantEntry = seed.sessionManager
+				.getBranch()
+				.find((e) => e.type === "message" && e.message.role === "assistant");
+			firstAssistantEntryId = firstAssistantEntry!.id;
+		} finally {
+			seed.cleanup();
+		}
+
+		const navCommands: ExtensionFactory = (pi) => {
+			let resolveTurn: (() => void) | undefined;
+			pi.on("agent_end", () => {
+				resolveTurn?.();
+				resolveTurn = undefined;
+			});
+			pi.registerCommand("nav-only", {
+				description: "navigate to earlier branch without prompting",
+				handler: async (_args, ctx) => {
+					await ctx.navigateTree(firstAssistantEntryId);
+				},
+			});
+			pi.registerCommand("nav-and-ask", {
+				description: "navigate to earlier branch and trigger a fresh turn",
+				handler: async (_args, ctx) => {
+					await ctx.navigateTree(firstAssistantEntryId);
+					const done = new Promise<void>((resolve) => {
+						resolveTurn = resolve;
+					});
+					pi.sendUserMessage("new branch question");
+					await done;
+					await ctx.waitForIdle();
+				},
+			});
+		};
+
+		const navOnly = await createSessionFixture({
+			tempDir: dir,
+			sessionFile,
+			responses: ["SHOULD NOT RUN"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [navCommands],
+		});
+		try {
+			const result = await capturePrintMode(navOnly.runtimeHost, {
+				mode: "text",
+				initialMessage: "/nav-only",
+			});
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("");
+			expect(result.stderr).toEqual([]);
+			expect(navOnly.faux.callCount).toBe(0);
+		} finally {
+			navOnly.cleanup();
+		}
+
+		const navAndAsk = await createSessionFixture({
+			tempDir: dir,
+			sessionFile,
+			responses: ["FRESH BRANCH ANSWER"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [navCommands],
+		});
+		try {
+			const result = await capturePrintMode(navAndAsk.runtimeHost, {
+				mode: "text",
+				initialMessage: "/nav-and-ask",
+			});
+			expect(navAndAsk.session.state.messages.length).toBeLessThanOrEqual(initialMessageCount);
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("FRESH BRANCH ANSWER\n");
+			expect(result.stderr).toEqual([]);
+		} finally {
+			navAndAsk.cleanup();
+		}
+	});
+
+	it("handles session replacement (switchSession/newSession via rebindSession) both without a turn and with a fresh turn", async () => {
+		const dir = makeTempDir();
+		const seededA = await seedResumedSession(dir, "SESSION A PRIOR");
+		const seededB = await seedResumedSession(dir, "SESSION B PRIOR");
+
+		const switchExt: ExtensionFactory = (pi) => {
+			pi.registerCommand("switch-only", {
+				description: "switch session without prompting",
+				handler: async (_args, ctx) => {
+					await ctx.switchSession(seededB.sessionFile);
+				},
+			});
+			pi.registerCommand("switch-and-ask", {
+				description: "switch session and prompt on the new session",
+				handler: async (_args, ctx) => {
+					await ctx.switchSession(seededB.sessionFile);
+				},
+			});
+		};
+
+		const fixtureA = await createSessionFixture({
+			tempDir: dir,
+			sessionFile: seededA.sessionFile,
+			responses: ["SHOULD NOT RUN"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [switchExt],
+		});
+		const fixtureB = await createSessionFixture({
+			tempDir: dir,
+			sessionFile: seededB.sessionFile,
+			responses: ["FRESH ON SESSION B"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [switchExt],
+		});
+
+		let activeSession = fixtureA.session;
+		let rebindCb: (() => Promise<void>) | undefined;
+		const switchingHost = {
+			get session() {
+				return activeSession;
+			},
+			setRebindSession: (cb: () => Promise<void>) => {
+				rebindCb = cb;
+			},
+			takeUnreportedDiagnostics: () => [],
+			newSession: async () => ({ cancelled: true }),
+			fork: async () => ({ cancelled: true, selectedText: "" }),
+			switchSession: async () => {
+				activeSession = fixtureB.session;
+				await rebindCb?.();
+				return { cancelled: false };
+			},
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+
+		try {
+			// Switching session without running a turn must NOT print SESSION B PRIOR.
+			const switchedOnly = await capturePrintMode(switchingHost, {
+				mode: "text",
+				initialMessage: "/switch-only",
+			});
+			expect(switchedOnly.exitCode).toBe(0);
+			expect(switchedOnly.stdout).toBe("");
+			expect(switchedOnly.stderr).toEqual([]);
+			expect(fixtureB.faux.callCount).toBe(0);
+
+			// Reset to A, then switch to B and send a follow-up prompt on B.
+			activeSession = fixtureA.session;
+			const switchedAndPrompted = await capturePrintMode(switchingHost, {
+				mode: "text",
+				initialMessage: "/switch-and-ask",
+				messages: ["hello on B"],
+			});
+			expect(switchedAndPrompted.exitCode).toBe(0);
+			expect(switchedAndPrompted.stdout).toBe("FRESH ON SESSION B\n");
+			expect(switchedAndPrompted.stderr).toEqual([]);
+			expect(fixtureB.faux.callCount).toBe(1);
+		} finally {
+			fixtureA.cleanup();
+			fixtureB.cleanup();
+		}
+	});
+
+	it("stitches length continuation cleanly after history shrinks, excludes tool narration, and never stitches pre-run length messages", async () => {
+		const dir = makeTempDir();
+		// Seed a resumed session whose final pre-run message stopped with stopReason: "length" (plus earlier turns).
+		const seed = await createSessionFixture({
+			tempDir: dir,
+			responses: ["OLD 1", "OLD 2", { text: "PRE-RUN TRUNCATED ", stopReason: "length" as const }],
+			settings: { compaction: { enabled: false } },
+		});
+		let sessionFile: string;
+		let initialMessageCount: number;
+		try {
+			await capturePrintMode(seed.runtimeHost, {
+				mode: "text",
+				initialMessage: "p1",
+				messages: ["p2", "p3"],
+			});
+			sessionFile = seed.sessionFile!;
+			initialMessageCount = seed.session.state.messages.length;
+			expect(initialMessageCount).toBeGreaterThanOrEqual(6);
+		} finally {
+			seed.cleanup();
+		}
+
+		// Shrink agent.state.messages before the turn, then emit tool narration + 2-part length continuation.
+		let resumedRef: AgentSession | undefined;
+		const shrinkBeforeRun: ExtensionFactory = (pi) => {
+			pi.on("before_agent_start", () => {
+				if (resumedRef) {
+					resumedRef.agent.state.messages = resumedRef.agent.state.messages.slice(-1);
+				}
+			});
+		};
+		const resumed = await createSessionFixture({
+			tempDir: dir,
+			sessionFile,
+			responses: [
+				{
+					text: "Tool narration that must be excluded.",
+					toolCalls: [{ name: "read", args: { path: "missing.txt" } }],
+				},
+				{ text: "Continued part one, ", stopReason: "length" as const, usage: { output: 16_384 } },
+				"continued part two.",
+			],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [penpiEngine, shrinkBeforeRun],
+		});
+		resumedRef = resumed.session;
+		try {
+			const result = await capturePrintMode(resumed.runtimeHost, {
+				mode: "text",
+				initialMessage: "continue cleanly",
+			});
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("Continued part one, continued part two.\n");
+			expect(result.stdout).not.toContain("PRE-RUN TRUNCATED");
+			expect(result.stdout).not.toContain("Tool narration");
+			expect(result.stderr).toEqual([]);
+		} finally {
+			resumed.cleanup();
+		}
+	});
+
+	it("prints fresh answer when a handled input triggers an agent turn via extension command", async () => {
+		const triggerTurnCmd: ExtensionFactory = (pi) => {
+			let resolveTurn: (() => void) | undefined;
+			pi.on("agent_end", () => {
+				resolveTurn?.();
+				resolveTurn = undefined;
+			});
+			pi.registerCommand("ask-wrapper", {
+				description: "wrap a prompt and trigger a turn",
+				handler: async (args, ctx) => {
+					const done = new Promise<void>((resolve) => {
+						resolveTurn = resolve;
+					});
+					pi.sendUserMessage(`wrapped: ${args}`);
+					await done;
+					await ctx.waitForIdle();
+				},
+			});
+		};
+		const dir = makeTempDir();
+		const seeded = await seedResumedSession(dir, "PRIOR ANSWER");
+		const resumed = await createSessionFixture({
+			tempDir: dir,
+			sessionFile: seeded.sessionFile,
+			responses: ["WRAPPED FRESH ANSWER"],
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [penpiEngine, triggerTurnCmd],
+		});
+		try {
+			const result = await capturePrintMode(resumed.runtimeHost, {
+				mode: "text",
+				initialMessage: "/ask-wrapper hello",
+			});
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe("WRAPPED FRESH ANSWER\n");
+			expect(result.stderr).toEqual([]);
+		} finally {
+			resumed.cleanup();
+		}
+	});
 });
 
 describe("RPC mode refusal exit status and protocol semantics", () => {
