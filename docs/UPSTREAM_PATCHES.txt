@@ -197,8 +197,8 @@ packages/ai/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vite
 packages/chord/package.json	temporary security pin: ws 8.23.1 (GHSA-37g9-w4hg-h9qr) until upstream bumps
 packages/coding-agent/README.md	upstream README plus a PENpi note
 packages/coding-agent/docs/settings.md	documents PENpi's compaction-off and cacheWarming-off defaults
-packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (minimatch 11.0.10, semver 7.8.6, ws 8.23.1)
-packages/coding-agent/package.json	temporary security pins: minimatch 11.0.10, semver 7.8.6 until upstream bumps
+packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (minimatch 11.0.28, semver 7.8.6, ws 8.23.1)
+packages/coding-agent/package.json	temporary security pins: minimatch 11.0.28, semver 7.8.6 until upstream bumps
 packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off" (settings-defaults.ts)
 packages/coding-agent/src/cli/args.ts	core patch: hidden extension CLI flags
 packages/coding-agent/src/core/client-identity.ts	core patch: honor upstream fork policy by removing Pi's Google-only AI Ultra OAuth client (opt-in via env vars)
