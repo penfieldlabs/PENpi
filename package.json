@@ -84,7 +84,7 @@
 		"minimatch": "11.0.28",
 		"semver": "7.8.6",
 		"vite": "8.4.4",
-		"ws": "8.23.1",
+		"ws": "8.23.4",
 		"protobufjs": "7.6.6",
 		"hono": "4.13.28",
 		"@hono/node-server": "2.1.11",

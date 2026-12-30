@@ -194,10 +194,10 @@ packages/ai/src/providers/data/zai-coding-cn.json	committed model-data snapshot 
 packages/ai/src/providers/data/zai.json	committed model-data snapshot (offline builds)
 packages/ai/test/oauth.ts	require PI_LIVE_E2E=1 before reading or refreshing ~/.pi/agent/auth.json
 packages/ai/vitest.config.ts	load scripts/vitest-offline-guard.ts so direct vitest runs strip ambient provider keys unless PI_LIVE_E2E=1
-packages/chord/package.json	temporary security pin: ws 8.23.1 (GHSA-37g9-w4hg-h9qr) until upstream bumps
+packages/chord/package.json	temporary security pin: ws 8.23.4 (GHSA-37g9-w4hg-h9qr, GHSA-w7p6-25gg-jppr, GHSA-rx28-c24h-x234) until upstream bumps
 packages/coding-agent/README.md	upstream README plus a PENpi note
 packages/coding-agent/docs/settings.md	documents PENpi's compaction-off and cacheWarming-off defaults
-packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (minimatch 11.0.28, semver 7.8.6, ws 8.23.1)
+packages/coding-agent/install-lock/package-lock.json	generated from the root lockfile: includes temporary security pins (minimatch 11.0.28, semver 7.8.6, ws 8.23.4)
 packages/coding-agent/package.json	temporary security pins: minimatch 11.0.28, semver 7.8.6 until upstream bumps
 packages/coding-agent/schemas/settings.schema.json	generated: compaction.enabled=false, cacheWarming="off" (settings-defaults.ts)
 packages/coding-agent/src/cli/args.ts	core patch: hidden extension CLI flags
