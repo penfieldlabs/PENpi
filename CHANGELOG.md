@@ -9,6 +9,20 @@ open-source benchmark (with `0.10.0` study tarballs published alongside the repo
 entries below marked *unpublished* reflect earlier release gates whose archival tarballs are not
 hosted publicly.
 
+## [0.11.3] — 2026-12-31
+
+### Security
+- **`ws` `8.23.1` → `8.23.4` (`GHSA-w7p6-25gg-jppr`, `GHSA-rx28-c24h-x234`, `#65`):** bumped and pinned `ws` to `8.23.4` across root `overrides`, `packages/chord/package.json`, `package-lock.json`, and `packages/coding-agent/install-lock/package-lock.json`.
+- **`minimatch` `11.0.10` → `11.0.28` (`GHSA-p9q2-3w37-w9wr`, `#63`):** bumped and pinned `minimatch` to `11.0.28` (with required runtime deps) across root `overrides`, `packages/coding-agent/package.json`, `package-lock.json`, and `packages/coding-agent/install-lock/package-lock.json`.
+- **`hono` `4.13.18` → `4.13.28` and override drift enforcement (`#59`, `#61`):** bumped and synced `hono` to `4.13.28` in root `overrides` and `package-lock.json`, and extended `scripts/check-lockfile-versions.mjs` to enforce exact `overrides` against resolved lockfile versions.
+
+### Fixed
+- **Compaction-enabled refusal exit status and deferred MCP auth initialization (`#66`):** propagated structured shutdown `{ exitCode: 1, error }` and refusal input errors through print, RPC, and interactive modes (updating the P5 refusal diagnostic to mention both `~/.pi/agent/settings.json` and trusted project `.pi/settings.json` overrides, and safely defaulting unset `shutdownExitCode` to `0` in `InteractiveMode.shutdown()`). Deferred authenticated `pi-mcp-adapter` initialization and `PENFIELD_JWT` publication until `session_start` establishes effective compaction settings (including trusted project overrides) across `lazy`, `eager`, and `keep-alive` lifecycles while preserving load-time built-in MCP suppression (ADR 0026).
+- **Event-driven current-run answer tracking in print mode (`#66`):** replaced `messages.length`-based freshness checks and index slicing in `packages/coding-agent/src/modes/print-mode.ts` with `CurrentRunAnswerTracker`, preventing stale assistant output on handled inputs, `navigateTree`, `switchSession`, and `newSession` while surviving compaction/history shrinks and preserving prior continuation segments across omitted transient retryable errors.
+
+### Changed
+- **Documentation (`#60`, `#62`):** updated the `README.md` benchmark summary to [PENpi-bench `v0.2.0`](https://github.com/penfieldlabs/PENpi-bench/releases/tag/v0.2.0), and cleaned up stale fork defaults, test-command guidance, and review-archive rationale across `README.md`, `CHANGELOG.md`, `docs/TEST_PROTOCOL.md`, and `scripts/make-review-archive.sh`.
+
 ## [0.11.2] — 2026-12-22
 
 ### Changed
