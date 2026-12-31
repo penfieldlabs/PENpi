@@ -249,6 +249,33 @@ async function installEmbeddedAdapter(pi: ExtensionAPI, config: AdapterConfig): 
 }
 
 /**
+ * `/mcp` registered at extension load time while embedded adapter installation is deferred
+ * until `session_start` establishes effective compaction settings (including trusted project
+ * overrides). Keeps Pi's built-in MCP out at load time (ADR 0026) without publishing tokens
+ * or starting any MCP server before refusal checks run. Replaced by the adapter's `/mcp`
+ * (or `registerUnavailableMcp` on failure) once an allowed session starts.
+ */
+function registerDeferredMcp(pi: ExtensionAPI, isRefused: () => boolean): void {
+	pi.registerCommand("mcp", {
+		description: "Show MCP server status (initialized when the session starts)",
+		handler: async (_args, ctx) => {
+			if (isRefused()) {
+				ctx.ui.notify(
+					"PENpi: MCP is unavailable because this session was refused (compaction.enabled is not false). " +
+						"Pi's built-in MCP stays off so a project's .pi/mcp.json starts nothing.",
+					"warning",
+				);
+				return;
+			}
+			ctx.ui.notify(
+				"PENpi: MCP is not initialized yet. Start or reload the session to initialize PENpi's MCP adapter.",
+				"info",
+			);
+		},
+	});
+}
+
+/**
  * `/mcp` when the embedded adapter did not load. Pi 1.4 leaves its built-in MCP out only because an extension
  * registers `/mcp`; without one it loads it, and the built-in starts the servers in a trusted project's `.pi/mcp.json`
  * (ADR 0026). This command keeps the built-in out and tells the user what failed. It writes no settings.
@@ -298,7 +325,15 @@ export const BLOCKED_ADAPTER_EVENTS: ReadonlySet<string> = new Set([
  * release adds cannot pass unnoticed. Its `emit` (status, tool approval) passes. `onCommand` sees each command the
  * adapter registers, so PENpi knows whether `/mcp` exists.
  */
-export function withoutPiMcpServers(pi: ExtensionAPI, onCommand?: (name: string) => void): ExtensionAPI {
+export function withoutPiMcpServers(
+	pi: ExtensionAPI,
+	onCommand?: (name: string) => void,
+	isRefused?: () => boolean,
+	hooks?: {
+		onSessionStart?: (handler: (...args: unknown[]) => unknown) => void;
+		consumeBootstrappedStartEvent?: (handler: (...args: unknown[]) => unknown, event: unknown) => boolean;
+	},
+): ExtensionAPI {
 	const events: ExtensionAPI["events"] = {
 		emit: (channel, data) => pi.events.emit(channel, data),
 		on: () => () => {},
@@ -307,25 +342,37 @@ export function withoutPiMcpServers(pi: ExtensionAPI, onCommand?: (name: string)
 		onCommand?.(name);
 		return pi.registerCommand(name, options);
 	};
+	const on: ExtensionAPI["on"] | undefined =
+		isRefused || hooks
+			? (((event: string, handler: (...args: unknown[]) => unknown) => {
+					const run = (...args: unknown[]) => {
+						if (isRefused?.()) return undefined;
+						return handler(...args);
+					};
+					if (event === "session_start") hooks?.onSessionStart?.(run);
+					const registered =
+						event === "session_start" && hooks?.consumeBootstrappedStartEvent
+							? (...args: unknown[]) => {
+									if (hooks.consumeBootstrappedStartEvent?.(run, args[0])) return undefined;
+									return run(...args);
+								}
+							: run;
+					return (pi.on as (event: string, handler: (...args: unknown[]) => unknown) => unknown)(
+						event,
+						registered,
+					);
+				}) as ExtensionAPI["on"])
+			: undefined;
 	return new Proxy(pi, {
 		get: (target, key, receiver) => {
 			if (PI_MCP_SERVER_MEMBERS.has(key)) return undefined;
 			if (key === "events") return events;
 			if (key === "registerCommand") return registerCommand;
+			if (key === "on" && on) return on;
 			return Reflect.get(target, key, receiver);
 		},
 		has: (target, key) => !PI_MCP_SERVER_MEMBERS.has(key) && Reflect.has(target, key),
 	});
-}
-
-/**
- * Whether `--penpi-dev` is on the command line. pi applies extension flag values
- * only after every extension has loaded, so pi.getFlag() still returns the default
- * while the adapter config is built. The adapter does the same for its own
- * `--mcp-config`.
- */
-function penpiDevFromArgv(argv: readonly string[] = process.argv): boolean {
-	return argv.some((a) => a === "--penpi-dev" || (a.startsWith("--penpi-dev=") && a !== "--penpi-dev=false"));
 }
 
 /**
@@ -360,8 +407,6 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// Per-instance state (this closure, not module-level) so penpiCore is reentrant
 	// and the DI boundary is clean — no shared client/status across instances.
 	let client: PenfieldClient | undefined;
-	/** the startup token fetch (publishTokenBeforeAdapter) while it may still be running; see session_start. */
-	let startupToken: Promise<unknown> | undefined;
 	const status: PenpiStatus = {};
 	/**
 	 * The orientation briefing, set by orient(). It goes into the system prompt as one section on every run
@@ -424,11 +469,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			.join(", ");
 		return `memory refresh: ${last}; ${counts}${lastRefreshError ? ` (last error: ${lastRefreshError})` : ""}`;
 	});
-	// Embedded adapter: problems found while building or installing it at load time,
-	// reported at session_start (there is no UI at load), and the Penfield URL it was
-	// given, which must match the session's.
+	// Embedded adapter: deferred until session_start establishes effective compaction settings
+	// (including trusted project overrides). Problems and the Penfield URL it was configured with
+	// are retained for subsequent session_start passes (resume/fork).
 	const adapterProblems: string[] = [];
 	let adapterPenfieldUrl: string | undefined;
+	let adapterInstallAttempted = false;
+	const bootstrappedStartHandlers = new Map<(...args: unknown[]) => unknown, unknown>();
 
 	// Internal environment selector; production remains the default.
 	pi.registerFlag("penpi-dev", {
@@ -596,11 +643,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// Keep the shared JWT fresh for the conscious layer (adapter re-reads it on
 	// reconnect). Fire-and-forget; cheap thanks to token cache + single-flight.
 	pi.on("context", async () => {
+		if (engine?.isRefused()) return;
 		refreshSharedToken();
 	});
 
 	// The orientation briefing as a system prompt section (see `orientation`). Raw mode or logout clears it.
 	pi.on("before_agent_start", (event) => {
+		if (engine?.isRefused()) return;
 		if (orientation !== undefined) event.systemPromptOptions.sections[BRIEFING_SECTION] = orientation;
 		else delete event.systemPromptOptions.sections[BRIEFING_SECTION];
 	});
@@ -608,7 +657,7 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	// Refresh Penfield memory after a run when memory was mutated, recovery/healing is needed,
 	// or the refresh cooldown has elapsed; skip redundant RPCs on zero-delta turns.
 	pi.on("agent_end", (event, ctx) => {
-		if (!engine) return;
+		if (!engine || engine.isRefused()) return;
 		if (!shouldInject()) return;
 		const healing = orientation === undefined && !healed;
 		if (healing && !orientFailed) return;
@@ -710,6 +759,13 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 	pi.on("session_start", async (event, ctx) => {
 		// The load pass is over — let a later /reload register PENpi again.
 		disarmDuplicateGuard();
+		bootstrappedStartHandlers.clear();
+		if (engine?.isRefused()) {
+			await client?.disconnect();
+			client = undefined;
+			delete process.env[JWT_ENV];
+			return;
+		}
 		const reason = (event as { reason?: string }).reason ?? "start";
 		if (debug) console.error(`[PENpi] loaded (session_start: ${reason})`);
 		noLogin = false;
@@ -719,36 +775,6 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		const cfg = resolvePenfield();
 		status.penfieldEnv = cfg.env;
 		status.authMode = cfg.authMode;
-
-		if (deps.installAdapter) {
-			for (const problem of adapterProblems) {
-				ctx.ui.notify(`PENpi: ${problem}. Memory orientation and context management still work.`, "warning");
-			}
-			if (adapterPenfieldUrl !== undefined && adapterPenfieldUrl !== cfg.mcpUrl) {
-				ctx.ui.notify(
-					`PENpi: the MCP adapter was configured for ${adapterPenfieldUrl} but this session uses ${cfg.mcpUrl}. ` +
-						"Penfield tools may reach the wrong environment; restart pi.",
-					"warning",
-				);
-			}
-			const stock = stockAdapterSettingsPaths(ctx.cwd);
-			if (stock.length > 0) {
-				ctx.ui.notify(
-					`PENpi: pi-mcp-adapter is still listed as a package in ${stock.join(" and ")}. PENpi now runs the adapter ` +
-						"itself, and the separate copy reads project MCP config (.mcp.json, .pi/mcp.json), which any repository " +
-						"can supply. Remove that entry (scripts/penpi-global.sh install does it for the global settings).",
-					"warning",
-				);
-			}
-		}
-
-		// a startup token fetch that outlived STARTUP_TOKEN_WAIT_MS (a slow refresh) finishes first, so this
-		// session's client reads the token it stored instead of sending the same refresh token a second time.
-		if (startupToken) {
-			const pending = startupToken;
-			startupToken = undefined;
-			await pending;
-		}
 
 		// Fresh connection per session_start (handles reload/resume/fork).
 		await client?.disconnect();
@@ -770,35 +796,41 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 			);
 			orientFailed = true;
 			engine?.log(`memory read at ${reason} failed (Penfield not authenticated)`);
-			return;
+		} else {
+			try {
+				await orient(ctx, cfg, reason, shouldInject());
+			} catch (err) {
+				const message = (err as Error)?.message;
+				if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
+					const oldClient = client;
+					client = undefined;
+					clearPenfieldSession({
+						disconnect: false,
+						recordReason: message === ACCOUNT_CHANGED ? "account_changed" : "login_required",
+					});
+					await oldClient?.disconnect();
+					ctx.ui.notify(
+						`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`,
+						"warning",
+					);
+				} else {
+					// Transient offline resume: preserve previously injected memory only when the active account matches
+					// the session's last orientation (never when logged out or switched to another account).
+					const currentAccount = accountDigest(lastOrientToken, cfg, client.storedAccount?.());
+					if (reason === "resume" && shouldInject() && canReuseRecordedSection(ctx, currentAccount)) {
+						orientation = existingBriefing(ctx);
+					}
+					ctx.ui.notify(
+						`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`,
+						"warning",
+					);
+					await client.disconnect();
+				}
+			}
 		}
 
-		try {
-			await orient(ctx, cfg, reason, shouldInject());
-		} catch (err) {
-			const message = (err as Error)?.message;
-			if (message === LOGIN_REQUIRED || message === ACCOUNT_CHANGED) {
-				const oldClient = client;
-				client = undefined;
-				clearPenfieldSession({
-					disconnect: false,
-					recordReason: message === ACCOUNT_CHANGED ? "account_changed" : "login_required",
-				});
-				await oldClient?.disconnect();
-				ctx.ui.notify(
-					`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`,
-					"warning",
-				);
-				return;
-			}
-			// Transient offline resume: preserve previously injected memory only when the active account matches
-			// the session's last orientation (never when logged out or switched to another account).
-			const currentAccount = accountDigest(lastOrientToken, cfg, client.storedAccount?.());
-			if (reason === "resume" && shouldInject() && canReuseRecordedSection(ctx, currentAccount)) {
-				orientation = existingBriefing(ctx);
-			}
-			ctx.ui.notify(`PENpi: Penfield orientation failed — ${errLine(err)}. Continuing without memory.`, "warning");
-			await client.disconnect();
+		if (deps.installAdapter) {
+			await ensureEmbeddedAdapter(event, ctx, cfg);
 		}
 	});
 
@@ -824,8 +856,9 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		// D21: no refresh writes once shutdown begins, including one that finishes during save_context.
 		refreshGeneration++;
 		try {
-			// Skip save on hot-reload (it immediately re-runs session_start); checkpoint real exits.
+			// Skip save on hot-reload (it immediately re-runs session_start) or refused sessions; checkpoint real exits.
 			if (
+				!engine?.isRefused() &&
 				client?.connected &&
 				penpiCfg.saveContextOnShutdown &&
 				reason !== "reload" &&
@@ -857,87 +890,126 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		}
 	});
 
-	// Conscious layer: install the embedded adapter LAST. pi runs one extension's
-	// handlers in registration order, and the adapter's session_start must run after
-	// PENpi's, which publishes the JWT. A failure is reported, never thrown: PENpi's
-	// own orientation and the context engine do not depend on the adapter.
+	// Conscious layer: reserve `/mcp` at load time so Pi's built-in MCP stays suppressed
+	// (ADR 0026), while deferring authenticated adapter initialization and JWT publication
+	// until `session_start` establishes effective compaction settings (including trusted
+	// project overrides) and confirms the session is allowed.
 	if (deps.installAdapter) {
+		registerDeferredMcp(pi, () => engine?.isRefused() === true);
+	}
+
+	/**
+	 * Install the embedded pi-mcp-adapter once on the first allowed `session_start` (after
+	 * effective compaction settings are established and orientation has published `PENFIELD_JWT`).
+	 * Subsequent `session_start` passes (resume/fork) reuse the installed adapter, whose own
+	 * registered `session_start` handler runs automatically after PENpi's.
+	 */
+	async function ensureEmbeddedAdapter(event: unknown, ctx: ExtensionContext, cfg: PenfieldConfig): Promise<void> {
 		const installAdapter = deps.installAdapter;
+		if (!installAdapter) return;
+
+		const stock = stockAdapterSettingsPaths(ctx.cwd);
+		if (stock.length > 0) {
+			ctx.ui.notify(
+				`PENpi: pi-mcp-adapter is still listed as a package in ${stock.join(" and ")}. PENpi now runs the adapter ` +
+					"itself, and the separate copy reads project MCP config (.mcp.json, .pi/mcp.json), which any repository " +
+					"can supply. Remove that entry (scripts/penpi-global.sh install does it for the global settings).",
+				"warning",
+			);
+		}
+
+		if (adapterInstallAttempted) {
+			for (const problem of adapterProblems) {
+				ctx.ui.notify(`PENpi: ${problem}. Memory orientation and context management still work.`, "warning");
+			}
+			if (adapterPenfieldUrl !== undefined && adapterPenfieldUrl !== cfg.mcpUrl) {
+				ctx.ui.notify(
+					`PENpi: the MCP adapter was configured for ${adapterPenfieldUrl} but this session uses ${cfg.mcpUrl}. ` +
+						"Penfield tools may reach the wrong environment; restart pi.",
+					"warning",
+				);
+			}
+			return;
+		}
+		adapterInstallAttempted = true;
+
 		let adapterRegisteredMcp = false;
-		const adapterPi = withoutPiMcpServers(pi, (name) => {
-			if (name === "mcp") adapterRegisteredMcp = true;
-		});
-		// without the adapter's `/mcp`, Pi 1.4 would load its built-in MCP (a trusted project's .pi/mcp.json).
+		let capturingSessionStart = true;
+		const adapterSessionStartHandlers: Array<(...args: unknown[]) => unknown> = [];
 		const unavailable = (problem: string): void => {
-			adapterProblems.push(`${problem}; no MCP server runs, Penfield's included`);
+			const msg = `${problem}; no MCP server runs, Penfield's included`;
+			adapterProblems.push(msg);
+			ctx.ui.notify(`PENpi: ${msg}. Memory orientation and context management still work.`, "warning");
 			if (!adapterRegisteredMcp) registerUnavailableMcp(pi, problem);
 		};
+
 		let built: ReturnType<typeof buildAdapterConfig>;
-		let adapterCfg: PenfieldConfig;
 		try {
 			const lifecycle = resolveMcpLifecycle();
-			const cfg = resolvePenfieldConfig(undefined, penpiDevFromArgv() ? "dev" : undefined);
 			built = buildAdapterConfig(cfg, lifecycle ? { lifecycle } : {});
 			adapterPenfieldUrl = cfg.mcpUrl;
-			adapterCfg = cfg;
 		} catch (err) {
 			unavailable(`could not build the MCP adapter config (${errLine(err)})`);
 			return;
 		}
-		if (built.warning) {
-			adapterProblems.push(
-				`ignoring the global MCP config: ${built.warning}; only the Penfield server is configured when authenticated`,
-			);
-		}
-		return (async () => {
-			await publishTokenBeforeAdapter(built.config, adapterCfg);
-			if (!built.config.mcpServers.penfield) adapterPenfieldUrl = undefined;
-			try {
-				await installAdapter(adapterPi, built.config);
-			} catch (err) {
-				unavailable(`could not load pi-mcp-adapter (${errLine(err)})`);
-			}
-		})();
-	}
 
-	/**
-	 * Before installing the embedded adapter:
-	 * - Without non-interactive auth, omit `penfield` from the adapter's in-memory server map so startup
-	 *   discovery never probes Penfield unauthenticated and emits a noisy 401 error banner before `/penpi login`
-	 *   (which reloads the extension once auth is stored, re-activating the conscious layer in the same session).
-	 * - For `eager` or `keep-alive`, publish `PENFIELD_JWT` from the stored login before the adapter loads so its
-	 *   load-time connect carries a token. On an invalid/revoked login (`LOGIN_REQUIRED`/`ACCOUNT_CHANGED`), omit
-	 *   `penfield`; on a slow refresh timeout, downgrade to `lazy` so `session_start` awaits the in-flight refresh.
-	 */
-	async function publishTokenBeforeAdapter(config: AdapterConfig, cfg: PenfieldConfig): Promise<void> {
-		const penfield = config.mcpServers.penfield as { lifecycle?: string } | undefined;
-		if (!penfield) return;
-		const tokens = deps.makeClient(cfg);
-		if (!tokens.hasNonInteractiveAuth()) {
-			delete config.mcpServers.penfield;
-			return;
+		if (built.warning) {
+			const msg = `ignoring the global MCP config: ${built.warning}; only the Penfield server is configured when authenticated`;
+			adapterProblems.push(msg);
+			ctx.ui.notify(`PENpi: ${msg}. Memory orientation and context management still work.`, "warning");
 		}
-		if (penfield.lifecycle !== "eager" && penfield.lifecycle !== "keep-alive") return;
-		let token: string | undefined;
-		let authInvalid = false;
+
+		// Without non-interactive auth or after a login/account invalidation, omit `penfield` so
+		// startup discovery never probes Penfield unauthenticated and emits a noisy 401 before
+		// `/penpi login` (which reloads the extension once auth is stored).
+		const penfield = built.config.mcpServers.penfield as { lifecycle?: string } | undefined;
+		if (penfield) {
+			if (noLogin || !client?.hasNonInteractiveAuth()) {
+				delete built.config.mcpServers.penfield;
+				adapterPenfieldUrl = undefined;
+			} else if (!process.env[JWT_ENV] && (penfield.lifecycle === "eager" || penfield.lifecycle === "keep-alive")) {
+				// Transient token fetch failure during orient: avoid immediate unauthenticated connect.
+				built.config.mcpServers.penfield = { ...penfield, lifecycle: "lazy" };
+			}
+		}
+
+		const adapterPi = withoutPiMcpServers(
+			pi,
+			(name) => {
+				if (name === "mcp") adapterRegisteredMcp = true;
+			},
+			() => engine?.isRefused() === true,
+			{
+				onSessionStart: (handler) => {
+					if (capturingSessionStart) adapterSessionStartHandlers.push(handler);
+				},
+				consumeBootstrappedStartEvent: (handler, ev) => {
+					if (bootstrappedStartHandlers.has(handler) && bootstrappedStartHandlers.get(handler) === ev) {
+						bootstrappedStartHandlers.delete(handler);
+						return true;
+					}
+					return false;
+				},
+			},
+		);
+
 		try {
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const pending = tokens.getAccessToken();
-			startupToken = pending.catch(() => undefined);
-			token = await Promise.race([
-				pending,
-				new Promise<undefined>((resolve) => {
-					timer = setTimeout(() => resolve(undefined), STARTUP_TOKEN_WAIT_MS);
-				}),
-			]).finally(() => clearTimeout(timer));
+			await installAdapter(adapterPi, built.config);
 		} catch (err) {
-			token = undefined;
-			const msg = (err as Error)?.message;
-			authInvalid = msg === LOGIN_REQUIRED || msg === ACCOUNT_CHANGED;
+			unavailable(`could not load pi-mcp-adapter (${errLine(err)})`);
+			return;
+		} finally {
+			capturingSessionStart = false;
 		}
-		if (token) process.env[JWT_ENV] = token;
-		else if (authInvalid) delete config.mcpServers.penfield;
-		else config.mcpServers.penfield = { ...penfield, lifecycle: "lazy" };
+
+		// Pi's ExtensionRunner snapshots `session_start` handlers before invoking them, so handlers
+		// registered during `installAdapter` do not run in the current pass unless dispatched here.
+		// Recording each handler in `bootstrappedStartHandlers` prevents double execution on
+		// non-snapshotting test doubles.
+		for (const handler of adapterSessionStartHandlers) {
+			bootstrappedStartHandlers.set(handler, event);
+			await handler(event, ctx);
+		}
 	}
 
 	// --- orientation + token sharing (closures over client/status/deps) ---
@@ -976,11 +1048,9 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		refreshGeneration++;
 
 		// Share auth with the conscious layer (pi-mcp-adapter) — one token, one auth.
-		// Publishing the JWT here is what makes the adapter's `lazy` entry work: it
-		// connects on first tool use (warm profile) or during its own session_start
-		// discovery (clean profile), both of which are after this point. An eager
-		// entry would instead be read at extension load, before any of this runs —
-		// see the race documented in mcp-config.ts.
+		// Publishing the JWT here before `ensureEmbeddedAdapter` installs the adapter on
+		// the first allowed `session_start` ensures `lazy`, `eager`, and `keep-alive`
+		// entries all see `PENFIELD_JWT` before any connection is attempted.
 		let activeToken: string | undefined;
 		try {
 			const wired = await wireConsciousLayer(cfg, c);
@@ -1145,9 +1215,6 @@ export function turnMutatedPenfield(messages: unknown): boolean {
 	}
 	return false;
 }
-
-/** the longest startup waits for a token before an eager adapter loads (a refresh of an expired one). */
-const STARTUP_TOKEN_WAIT_MS = 10_000;
 
 /**
  * the refresh's comparison key. Penfield's reflect result is JSON whose `top_memories` carry a `score` that

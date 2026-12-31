@@ -82,6 +82,7 @@ import type {
 	SessionBeforeTreeResult,
 	SessionBoundaryDraft,
 	SessionShutdownEvent,
+	ShutdownOptions,
 	ToolCallEvent,
 	ToolCallEventResult,
 	ToolRenderers,
@@ -257,7 +258,8 @@ export type SwitchSessionHandler = (
 
 export type ReloadHandler = () => Promise<void>;
 
-export type ShutdownHandler = () => void;
+export type ShutdownHandler = (options?: ShutdownOptions) => void;
+export type { ShutdownOptions };
 
 /**
  * Helper function to emit session_shutdown event to extensions.
@@ -881,8 +883,8 @@ export class ExtensionRunner {
 	 * Request a graceful shutdown. Called by extension tools and event handlers.
 	 * The actual shutdown behavior is provided by the mode via bindExtensions().
 	 */
-	shutdown(): void {
-		this.shutdownHandler();
+	shutdown(options?: ShutdownOptions): void {
+		this.shutdownHandler(options);
 	}
 
 	getActiveTools(): string[] {
@@ -955,9 +957,9 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.hasPendingMessagesFn();
 			},
-			shutdown: () => {
+			shutdown: (options) => {
 				runner.assertActive();
-				runner.shutdownHandler();
+				runner.shutdownHandler(options);
 			},
 			getContextUsage: () => {
 				runner.assertActive();

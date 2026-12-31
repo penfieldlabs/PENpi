@@ -50,7 +50,15 @@ describe("P5: refuse to run with compaction enabled", () => {
 			if (refused) {
 				expect(harness.faux.state.callCount).toBe(0);
 				expect(shutdowns).toBe(1);
-				expect(notices.some((n) => n.type === "error" && n.message.includes("compaction.enabled"))).toBe(true);
+				expect(
+					notices.some(
+						(n) =>
+							n.type === "error" &&
+							n.message.includes("compaction.enabled") &&
+							n.message.includes("~/.pi/agent/settings.json") &&
+							n.message.includes(".pi/settings.json"),
+					),
+				).toBe(true);
 			} else {
 				expect(harness.faux.state.callCount).toBe(1);
 				expect(shutdowns).toBe(0);

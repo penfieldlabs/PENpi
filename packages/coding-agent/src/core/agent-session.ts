@@ -2181,6 +2181,9 @@ export class AgentSession {
 
 		const inputResult = await this._extensionRunner.emitInput(text, images, source, streamingBehavior);
 		if (inputResult.action === "handled") {
+			if (inputResult.error) {
+				throw new Error(inputResult.error);
+			}
 			return undefined;
 		}
 		if (inputResult.action === "transform") {
@@ -3694,8 +3697,8 @@ export class AgentSession {
 					void this.abort();
 				},
 				hasPendingMessages: () => this.pendingMessageCount > 0,
-				shutdown: () => {
-					this._extensionShutdownHandler?.();
+				shutdown: (options) => {
+					this._extensionShutdownHandler?.(options);
 				},
 				getContextUsage: () => this.getContextUsage(),
 				compact: (options) => {

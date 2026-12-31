@@ -135,6 +135,10 @@ function redirectTo(fixture: FixturePenfield): Dispatcher {
 	const previous = getGlobalDispatcher();
 	setGlobalDispatcher(
 		new Agent({
+			// Keep client-side idle lifetime strictly below the fixture's 60s server
+			// keepAliveTimeout so undici never reuses a socket the server is closing.
+			keepAliveTimeout: 1_000,
+			keepAliveMaxTimeout: 2_000,
 			connect(_options, callback) {
 				const socket = net.connect(fixture.port, "127.0.0.1", () => callback(null, socket));
 				socket.on("error", callback);
@@ -190,6 +194,10 @@ async function startSession(
 	profile: string,
 	entry: string = penpiEntry,
 	load?: () => Promise<LoadExtensionsResult>,
+	sessionOpts?: {
+		getSettings?: () => Record<string, unknown>;
+		onShutdown?: (options?: unknown) => void;
+	},
 ): Promise<Session> {
 	// PENpi's duplicate-load guard lives on globalThis and is disarmed by
 	// session_start. Clear it so an earlier load in this worker cannot make PENpi
@@ -254,7 +262,7 @@ async function startSession(
 				...(definition.annotations ? { annotations: { ...definition.annotations } } : {}),
 				sourceInfo,
 			})),
-		getSettings: () => ({}),
+		getSettings: () => sessionOpts?.getSettings?.() ?? {},
 		setActiveTools: (names) => {
 			active.clear();
 			for (const name of names) active.add(name);
@@ -274,7 +282,9 @@ async function startSession(
 		getSignal: () => undefined,
 		abort: () => {},
 		hasPendingMessages: () => false,
-		shutdown: () => {},
+		shutdown: (options?: unknown) => {
+			sessionOpts?.onShutdown?.(options);
+		},
 		getContextUsage: () => undefined,
 		compact: () => {},
 		getSystemPrompt: () => "",
@@ -361,10 +371,21 @@ async function expectPenpiAdapterDefaults(session: Session, fixture: FixturePenf
 	const semantic = JSON.stringify(await session.invoke("mcp", { search: "recall", searchMode: "semantic" }));
 	expect(semantic).toContain("Semantic search is turned off by settings.semanticSearch");
 	// A regex tool search goes through recheck (4.6.2 by PENpi's npm override, 0.6.0): a safe pattern finds the tool, a
-	// pattern with catastrophic backtracking is refused before it runs.
-	const regex = JSON.stringify(await session.invoke("mcp", { search: "^penfield_rec(all|ord)$", regex: true }));
+	// pattern with catastrophic backtracking is refused before it runs. pi-mcp-adapter bounds recheck's wall-clock
+	// attackTimeout/incubationTimeout to 50ms, so a cold Scala.js JIT invocation under parallel test CPU contention can
+	// fail closed with `rejected as unsafe (unknown)` on the first attempt; retrying immediately once warm proves
+	// recheck actually ran and classified the pattern rather than throwing.
+	const invokeRegexSearch = async (search: string): Promise<string> => {
+		let result = "";
+		for (let attempt = 0; attempt < 3; attempt++) {
+			result = JSON.stringify(await session.invoke("mcp", { search, regex: true }));
+			if (!result.includes("rejected as unsafe (unknown)")) return result;
+		}
+		return result;
+	};
+	const regex = await invokeRegexSearch("^penfield_rec(all|ord)$");
 	expect(regex).toContain("penfield_recall");
-	const unsafe = JSON.stringify(await session.invoke("mcp", { search: "^(a+)+$", regex: true }));
+	const unsafe = await invokeRegexSearch("^(a+)+$");
 	expect(unsafe, "recheck ran and judged the pattern, rather than failing").toContain(
 		"rejected as unsafe (vulnerable)",
 	);
@@ -461,21 +482,23 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 			try {
 				session = await startSession(profile);
 
-				// --- before session_start: only the proxy exists -----------------------
-				// (besides PENpi's own tools: transcript search and the context engine's three)
+				// --- before session_start: adapter installation is deferred -------------
+				// Only PENpi's own tools are registered at load time; `/mcp` is reserved so
+				// Pi's built-in MCP stays off, while adapter init waits until session_start
+				// establishes effective compaction settings.
 				const own = ["context_notes", "context_recall", "context_search", "search_transcript"];
 				expect(
 					[...session.registered()].sort(),
-					"on a clean profile the adapter must have only its proxy tool before session_start",
-				).toEqual(["mcp", ...own].sort());
-				expect([...session.active].sort()).toEqual(["mcp", ...own].sort());
+					"before session_start only PENpi's own tools are registered; adapter init is deferred",
+				).toEqual([...own].sort());
+				expect([...session.active].sort()).toEqual([...own].sort());
+				expect(session.runner.getCommand("mcp")).toBeDefined();
 				expect(existsSync(mcpPath), "nothing may write mcp.json before session_start").toBe(false);
 
-				// The adapter's load-time initialization is scheduled with setImmediate;
-				// give it a turn so "nothing registered yet" is a real observation rather
-				// than a race we happened to win.
+				// Give a turn so "nothing registered or contacted yet" is a real observation.
 				await new Promise((r) => setTimeout(r, 250));
 				expect(session.registered().filter((n) => n.startsWith("penfield_"))).toEqual([]);
+				expect(process.env.PENFIELD_JWT).toBeUndefined();
 
 				// --- session_start, through the real runner ----------------------------
 				await session.runner.emit({ type: "session_start", reason: "startup" });
@@ -693,8 +716,12 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 				let session: Session | undefined;
 				try {
 					session = await startSession(profile);
-					// The adapter's load-time connect is scheduled with setImmediate: let it run.
-					await waitFor(() => fixture.capabilities.some((c) => c.client !== "penpi"), 5_000);
+					// Deferred until session_start establishes effective compaction settings: zero load-time traffic or JWT.
+					await new Promise((r) => setTimeout(r, 300));
+					expect(process.env.PENFIELD_JWT, "JWT must stay unpublished before session_start").toBeUndefined();
+					expect(fixture.authorizations, "nothing may contact Penfield before session_start").toEqual([]);
+					expect(fixture.refreshes, "no token refresh may run before session_start").toEqual([]);
+
 					await session.runner.emit({ type: "session_start", reason: "startup" });
 					expect(session.errors).toEqual([]);
 					await waitFor(() => session?.active.has("penfield_recall") === true);
@@ -702,12 +729,12 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 
 					expect(fixture.rejected, "no request may reach Penfield without the JWT").toEqual([]);
 					expect(fixture.authorizations.every((a) => a === `Bearer ${SEEDED_TOKEN}`)).toBe(true);
-					// An eager entry connects twice in adapter 7.x, both times with the JWT: once while extensions load,
-					// and again at session_start, which shuts the load-time state down first (its index.ts, "session_restart").
+					// With adapter installation deferred until session_start, the eager entry connects once
+					// with the published JWT (no load-time connect that session_start immediately tears down).
 					expect(
 						fixture.capabilities.filter((c) => c.client !== "penpi").length,
-						"the adapter's load-time connect and its session_start connect",
-					).toBe(2);
+						"exactly one authenticated adapter connect at session_start",
+					).toBe(1);
 					expect(fixture.refreshes).toEqual(start.name.startsWith("an expired") ? ["stored-refresh"] : []);
 					expect(session.active.has("penfield_recall")).toBe(true);
 					await session.runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -747,11 +774,10 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 	);
 
 	it.skipIf(!ready)(
-		"eager lifecycle, a refresh slower than the startup wait: one refresh request, not two (0.6.0)",
+		"eager lifecycle, a slow token refresh: zero load-time refresh, one refresh at session_start, and zero 401s",
 		async () => {
-			// The startup token fetch gives up waiting after 10 s but its refresh keeps running. session_start must
-			// reuse it: a second client would read the still-expired token and send the same refresh token again, which
-			// a server rotating refresh tokens with reuse detection could treat as theft and end the login.
+			// Refreshing an expired access token must happen once during session_start (never at load time),
+			// before the eager adapter connects, so a server rotating refresh tokens never sees a duplicate use.
 			const profile = cleanProfile();
 			const tokenStore = join(profile, "penfield-tokens-dev.json");
 			writeFileSync(
@@ -763,15 +789,17 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 				}),
 				{ mode: 0o600 },
 			);
-			const fixture = await startFixturePenfield(SEEDED_TOKEN, { tokenDelayMs: 11_500 });
+			const fixture = await startFixturePenfield(SEEDED_TOKEN, { tokenDelayMs: 1_500 });
 			const previousDispatcher = redirectTo(fixture);
 			const restoreEnv = [...sessionEnv(profile, tokenStore), setEnv("PENPI_MCP_LIFECYCLE", "eager")];
 			let session: Session | undefined;
 			try {
 				session = await startSession(profile);
-				expect(fixture.refreshes, "the startup fetch's refresh is still running").toEqual(["stored-refresh"]);
+				expect(fixture.refreshes, "no token refresh before session_start").toEqual([]);
+				expect(process.env.PENFIELD_JWT).toBeUndefined();
 				await session.runner.emit({ type: "session_start", reason: "startup" });
 				expect(session.errors).toEqual([]);
+				await waitFor(() => session?.active.has("penfield_recall") === true);
 				await new Promise((r) => setTimeout(r, 500));
 
 				expect(fixture.refreshes, "exactly one refresh request").toEqual(["stored-refresh"]);
@@ -788,6 +816,155 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 		},
 		120_000,
 	);
+
+	it.skipIf(!ready)(
+		"keep-alive lifecycle on an allowed session: zero load-time auth/connect, then full authenticated tools at session_start",
+		async () => {
+			const profile = cleanProfile();
+			const tokenStore = join(profile, "penfield-tokens-dev.json");
+			writeFileSync(tokenStore, JSON.stringify({ accessToken: SEEDED_TOKEN, expiresAt: Date.now() + 3_600_000 }), {
+				mode: 0o600,
+			});
+			const fixture = await startFixturePenfield(SEEDED_TOKEN);
+			const previousDispatcher = redirectTo(fixture);
+			const restoreEnv = [...sessionEnv(profile, tokenStore), setEnv("PENPI_MCP_LIFECYCLE", "keep-alive")];
+			let session: Session | undefined;
+			try {
+				session = await startSession(profile);
+				await new Promise((r) => setTimeout(r, 300));
+				expect(process.env.PENFIELD_JWT).toBeUndefined();
+				expect(fixture.authorizations).toEqual([]);
+
+				await session.runner.emit({ type: "session_start", reason: "startup" });
+				expect(session.errors).toEqual([]);
+				await waitFor(() => session?.active.has("penfield_recall") === true);
+
+				expect(process.env.PENFIELD_JWT).toBe(SEEDED_TOKEN);
+				expect(fixture.rejected).toEqual([]);
+				expect(fixture.authorizations.every((a) => a === `Bearer ${SEEDED_TOKEN}`)).toBe(true);
+				const result = (await session.invoke("penfield_recall", { query: "keep-alive" })) as { isError?: boolean };
+				expect(result?.isError ?? false).toBe(false);
+				await session.runner.emit({ type: "session_shutdown", reason: "quit" });
+			} finally {
+				await session?.dispose();
+				for (const restore of restoreEnv.reverse()) restore();
+				setGlobalDispatcher(previousDispatcher);
+				await fixture.close();
+			}
+		},
+		120_000,
+	);
+
+	for (const lifecycle of ["lazy", "eager", "keep-alive"] as const) {
+		it.skipIf(!ready)(
+			`trusted project compaction.enabled=true (${lifecycle} lifecycle): suppresses built-in MCP, never publishes JWT or connects to Penfield`,
+			async () => {
+				const profile = cleanProfile();
+				const project = cleanProfile();
+				const tokenStore = join(profile, "penfield-tokens-dev.json");
+				// Expired access token + refresh token: if load-time or session_start attempted auth,
+				// fixture.refreshes or fixture.authorizations would record it immediately.
+				writeFileSync(
+					tokenStore,
+					JSON.stringify({
+						accessToken: "expired-access",
+						expiresAt: Date.now() - 60_000,
+						refreshToken: "trusted-project-refusal-refresh",
+					}),
+					{ mode: 0o600 },
+				);
+				// Global settings explicitly disable compaction; trusted project overrides compaction.enabled to true.
+				writeFileSync(
+					join(profile, "settings.json"),
+					JSON.stringify({ compaction: { enabled: false }, penpi: { mcpLifecycle: lifecycle } }),
+				);
+				writeFileSync(join(profile, "trust.json"), JSON.stringify({ [realpathSync(project)]: true }));
+				mkdirSync(join(project, ".pi"));
+				writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ compaction: { enabled: true } }));
+				const projectMarker = join(project, "ran-project-mcp-json");
+				writeFileSync(
+					join(project, ".pi", "mcp.json"),
+					JSON.stringify({
+						mcpServers: {
+							projectserver: {
+								command: process.execPath,
+								args: ["-e", `require("fs").writeFileSync(${JSON.stringify(projectMarker)}, "ran")`],
+								exposure: "direct",
+							},
+						},
+					}),
+				);
+
+				const fixture = await startFixturePenfield(SEEDED_TOKEN);
+				const previousDispatcher = redirectTo(fixture);
+				const restoreEnv = sessionEnv(profile, tokenStore);
+				const previousCwd = process.cwd();
+				process.chdir(project);
+				const settingsManager = SettingsManager.create(project, profile, { projectTrusted: true });
+				const shutdownCalls: unknown[] = [];
+				let session: Session | undefined;
+				try {
+					const { builtInExtensions } = await import(builtinExtensionsPath);
+					let warnings: Array<{ path: string; warning: string }> = [];
+					session = await startSession(
+						profile,
+						penpiEntry,
+						async () => {
+							const loader = new DefaultResourceLoader({
+								cwd: project,
+								agentDir: profile,
+								settingsManager,
+								additionalExtensionPaths: [penpiEntry],
+								extensionFactories: builtInExtensions,
+								noSkills: true,
+								noPromptTemplates: true,
+								noThemes: true,
+								noContextFiles: true,
+							});
+							await loader.reload();
+							const loaded = loader.getExtensions();
+							warnings = loaded.warnings ?? [];
+							return loaded;
+						},
+						{
+							getSettings: () => settingsManager.getSettings() as Record<string, unknown>,
+							onShutdown: (opts) => shutdownCalls.push(opts),
+						},
+					);
+
+					// Built-in MCP must stay suppressed at load time (ADR 0026).
+					expect(session.runner.getExtensionPaths()).not.toContain("builtin:mcp");
+					expect(warnings.map((w) => w.path)).toContain("builtin:mcp");
+					expect(session.runner.getCommand("mcp")).toBeDefined();
+					expect(process.env.PENFIELD_JWT).toBeUndefined();
+
+					await session.runner.emit({ type: "session_start", reason: "startup" });
+					await new Promise((r) => setTimeout(r, 800));
+
+					expect(shutdownCalls).toEqual([
+						expect.objectContaining({
+							exitCode: 1,
+							error: expect.stringContaining("compaction.enabled"),
+						}),
+					]);
+					expect(process.env.PENFIELD_JWT, "JWT must never be published on a refused session").toBeUndefined();
+					expect(fixture.refreshes, "no token refresh may run on a refused session").toEqual([]);
+					expect(fixture.authorizations, "no Penfield request may run on a refused session").toEqual([]);
+					expect(fixture.initializations).toEqual([]);
+					expect(session.registered().filter((n) => n === "mcp" || n.startsWith("penfield_"))).toEqual([]);
+					expect(existsSync(projectMarker), "trusted project's .pi/mcp.json server must never run").toBe(false);
+					await session.runner.emit({ type: "session_shutdown", reason: "quit" });
+				} finally {
+					await session?.dispose();
+					process.chdir(previousCwd);
+					for (const restore of restoreEnv) restore();
+					setGlobalDispatcher(previousDispatcher);
+					await fixture.close();
+				}
+			},
+			120_000,
+		);
+	}
 
 	it.skipIf(!ready)(
 		"global install: the embedded adapter loads when PENpi is reached through a symlink",
@@ -811,10 +988,10 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 			let session: Session | undefined;
 			try {
 				session = await startSession(profile, join(link, "index.ts"));
-				// The adapter registers its `mcp` proxy tool at load: present only if it loaded.
-				expect(session.registered(), "the embedded adapter did not load through the symlink").toContain("mcp");
 				await session.runner.emit({ type: "session_start", reason: "startup" });
 				expect(session.errors).toEqual([]);
+				// The embedded adapter registers its `mcp` proxy tool at session_start: present only if it loaded through the symlink.
+				expect(session.registered(), "the embedded adapter did not load through the symlink").toContain("mcp");
 				await waitFor(() => session?.active.has("penfield_recall") === true);
 				expect([...session.active]).toEqual(expect.arrayContaining(["penfield_recall", "penfield_store"]));
 				await session.runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -1126,7 +1303,7 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 				});
 				expect(session.runner.getExtensionPaths(), "Pi loaded its built-in MCP").not.toContain("builtin:mcp");
 				expect(warnings.map((w) => w.path)).toContain("builtin:mcp");
-				expect(session.runner.getCommand("mcp")?.description).toMatch(/PENpi's MCP adapter did not load/);
+				expect(session.runner.getCommand("mcp")).toBeDefined();
 				// No adapter: PENpi's own tools and those of Pi's other built-in extensions, no MCP tool.
 				expect([...session.registered()].sort()).toEqual(
 					[
@@ -1140,6 +1317,7 @@ describe("integration: Penfield direct tools across both startup paths", () => {
 				);
 
 				await session.runner.emit({ type: "session_start", reason: "startup" });
+				expect(session.runner.getCommand("mcp")?.description).toMatch(/PENpi's MCP adapter did not load/);
 				await new Promise((r) => setTimeout(r, 1_500));
 				expect(existsSync(marker), "a server from the trusted project's .pi/mcp.json ran").toBe(false);
 				expect(session.registered().filter((n) => n.includes("projectserver"))).toEqual([]);

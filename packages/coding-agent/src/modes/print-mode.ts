@@ -6,10 +6,11 @@
  * - `pi --mode json "prompt"` - JSON event stream
  */
 
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
+import type { AgentSessionEvent } from "../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
+import type { SessionEntry } from "../core/session-manager.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
 import { toJsonEvent } from "./json-event.ts";
@@ -29,31 +30,152 @@ export interface PrintModeOptions {
 }
 
 /**
- * PENpi fork: the parts of the final answer of the run that started at `runStart`.
+ * PENpi fork: tracks the final answer parts produced during the current prompt run.
  *
- * The last assistant message, preceded by every earlier part it continues: an assistant
- * message that stopped at the output limit ("length") followed by the follow-up that asked
- * it to continue in the same run (the context engine's hidden continuation message, or a
- * queued user message; ADR 0032). The walk stops at anything else, so narration from
- * earlier tool steps is not part of the answer.
+ * Tracking finalized assistant messages from session events (rather than comparing
+ * `session.state.messages.length` against a pre-run count) survives compaction and
+ * history replacement that shrink or rewrite `session.state.messages`, while still
+ * refusing to emit stale assistant messages from earlier runs or resumed sessions
+ * when the current prompt produces no assistant turn.
+ *
+ * Continuation parts are stitched together when an assistant message stopped at the
+ * output limit ("length") and was immediately followed by a single continuation
+ * follow-up (the context engine's hidden custom continuation message, or a queued
+ * user message; ADR 0032). If a continuation attempt hits a retryable/recoverable
+ * error that is then omitted for retry (`auto_retry_start` or a null `context_edit`
+ * targeting that failed attempt), the earlier valid continuation segments are
+ * preserved for the retry while keeping the error message as the terminal outcome
+ * if retries fail, are cancelled, or never run. Any other step (such as tool
+ * results, non-omission context edits, or compaction) breaks the continuation chain
+ * so earlier tool narration or pre-compaction segments are never mixed into the
+ * final answer.
  */
-function finalAnswerParts(messages: readonly AgentMessage[], runStart: number): AssistantMessage[] {
-	let last = messages.length - 1;
-	if (messages[last]?.role !== "assistant") return [];
-	let promptIndex = runStart;
-	while (promptIndex < messages.length && messages[promptIndex]?.role !== "user") promptIndex++;
-	const parts = [messages[last] as AssistantMessage];
-	while (last - 2 > promptIndex) {
-		const followUp = messages[last - 1];
-		const previous = messages[last - 2];
-		const continues =
-			followUp?.role === "user" ||
-			(followUp?.role === "custom" && (followUp as { display?: boolean }).display === false);
-		if (!continues || previous?.role !== "assistant" || previous.stopReason !== "length") break;
-		parts.unshift(previous);
-		last -= 2;
+export class CurrentRunAnswerTracker {
+	private parts: AssistantMessage[] = [];
+	private continuationState: "none" | "after-length" | "ready" = "none";
+	private pendingErrorRecovery: {
+		errorMessage: AssistantMessage;
+		priorParts: AssistantMessage[];
+		omitted: boolean;
+	} | null = null;
+
+	private readonly getEntry?: (id: string) => SessionEntry | undefined;
+
+	constructor(getEntry?: (id: string) => SessionEntry | undefined) {
+		this.getEntry = getEntry;
 	}
-	return parts;
+
+	reset(): void {
+		this.parts = [];
+		this.continuationState = "none";
+		this.pendingErrorRecovery = null;
+	}
+
+	onEvent(event: AgentSessionEvent): void {
+		if (event.type === "message_end") {
+			const message = event.message;
+			if (message.role === "assistant") {
+				const assistantMsg = message as AssistantMessage;
+				const recoveredPriorParts = this.pendingErrorRecovery?.omitted
+					? this.pendingErrorRecovery.priorParts
+					: undefined;
+				const continuationPriorParts = this.continuationState === "ready" ? this.parts : recoveredPriorParts;
+
+				if (assistantMsg.stopReason === "error") {
+					this.pendingErrorRecovery =
+						continuationPriorParts && continuationPriorParts.length > 0
+							? {
+									errorMessage: assistantMsg,
+									priorParts: [...continuationPriorParts],
+									omitted: false,
+								}
+							: null;
+					this.parts = [assistantMsg];
+					this.continuationState = "none";
+					return;
+				}
+
+				this.pendingErrorRecovery = null;
+				if (assistantMsg.stopReason === "aborted") {
+					this.parts = [assistantMsg];
+					this.continuationState = "none";
+					return;
+				}
+
+				if (continuationPriorParts) {
+					this.parts = [...continuationPriorParts, assistantMsg];
+				} else {
+					this.parts = [assistantMsg];
+				}
+				this.continuationState = assistantMsg.stopReason === "length" ? "after-length" : "none";
+				return;
+			}
+			if (message.role === "system") {
+				return;
+			}
+			this.pendingErrorRecovery = null;
+			const isContinuationFollowUp =
+				message.role === "user" ||
+				(message.role === "custom" && (message as { display?: boolean }).display === false);
+			this.continuationState =
+				isContinuationFollowUp && this.continuationState === "after-length" ? "ready" : "none";
+			return;
+		}
+		if (event.type === "auto_retry_start") {
+			if (this.pendingErrorRecovery) {
+				this.pendingErrorRecovery.omitted = true;
+			}
+			return;
+		}
+		if (event.type === "auto_retry_end") {
+			if (!event.success) {
+				this.pendingErrorRecovery = null;
+			}
+			return;
+		}
+		if (event.type === "entry_appended") {
+			const entry = event.entry;
+			if (entry.type === "custom_message") {
+				this.pendingErrorRecovery = null;
+				this.continuationState =
+					entry.display === false && this.continuationState === "after-length" ? "ready" : "none";
+				return;
+			}
+			if (entry.type === "context_edit") {
+				if (entry.replacement === null && this.pendingErrorRecovery) {
+					const matchesPendingError =
+						this.getEntry === undefined
+							? true
+							: (() => {
+									const target = this.getEntry(entry.targetId);
+									return (
+										target?.type === "message" && target.message === this.pendingErrorRecovery.errorMessage
+									);
+								})();
+					if (matchesPendingError) {
+						this.pendingErrorRecovery.omitted = true;
+						return;
+					}
+				}
+				this.pendingErrorRecovery = null;
+				this.continuationState = "none";
+				return;
+			}
+			if (entry.type === "compaction" || entry.type === "branch_summary") {
+				this.pendingErrorRecovery = null;
+				this.continuationState = "none";
+			}
+			return;
+		}
+		if (event.type === "compaction_start" || event.type === "compaction_end") {
+			this.pendingErrorRecovery = null;
+			this.continuationState = "none";
+		}
+	}
+
+	getFinalParts(): readonly AssistantMessage[] {
+		return this.parts;
+	}
 }
 
 /**
@@ -63,7 +185,13 @@ function finalAnswerParts(messages: readonly AgentMessage[], runStart: number): 
 export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: PrintModeOptions): Promise<number> {
 	const { mode, messages = [], initialMessage, initialImages } = options;
 	let exitCode = 0;
+	let shutdownRequested = false;
+	let shutdownExitCode = 0;
+	let shutdownError: string | undefined;
 	let session = runtimeHost.session;
+	const answerTracker = new CurrentRunAnswerTracker((id) =>
+		typeof session.sessionManager?.getEntry === "function" ? session.sessionManager.getEntry(id) : undefined,
+	);
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
 	let disposing: Promise<void> | undefined;
@@ -108,10 +236,12 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 	const rebindSession = async (): Promise<void> => {
 		session = runtimeHost.session;
+		answerTracker.reset();
 		// Subscribe before binding so events emitted by session_start handlers (e.g. appended entries) reach the JSON output.
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
+			answerTracker.onEvent(event);
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);
 			}
@@ -147,6 +277,15 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					await session.reload();
 				},
 			},
+			shutdownHandler: (shutdownOptions) => {
+				shutdownRequested = true;
+				if (typeof shutdownOptions?.exitCode === "number" && shutdownOptions.exitCode !== 0) {
+					shutdownExitCode = shutdownOptions.exitCode;
+				}
+				if (shutdownOptions?.error && shutdownError === undefined) {
+					shutdownError = shutdownOptions.error;
+				}
+			},
 			onError: (err) => {
 				console.error(`Extension error (${err.extensionPath}): ${err.error}`);
 			},
@@ -162,29 +301,39 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		}
 
 		await rebindSession();
+		if (shutdownRequested) {
+			if (shutdownError) {
+				console.error(shutdownError);
+			}
+			return shutdownExitCode;
+		}
 
-		let runStart = session.state.messages.length;
 		if (initialMessage) {
+			answerTracker.reset();
 			await session.prompt(initialMessage, { images: initialImages });
 		}
 
 		for (const message of messages) {
-			runStart = session.state.messages.length;
+			if (shutdownRequested) {
+				if (shutdownError) {
+					console.error(shutdownError);
+				}
+				return shutdownExitCode;
+			}
+			answerTracker.reset();
 			await session.prompt(message);
 		}
 
 		if (mode === "text") {
-			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
+			const parts = answerTracker.getFinalParts();
+			const lastMessage = parts[parts.length - 1];
 
-			if (lastMessage?.role === "assistant") {
-				const assistantMsg = lastMessage as AssistantMessage;
-				if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
-					console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
+			if (lastMessage) {
+				if (lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted") {
+					console.error(lastMessage.errorMessage || `Request ${lastMessage.stopReason}`);
 					exitCode = 1;
 				} else {
 					// PENpi fork: print the whole final answer, continuation parts included.
-					const parts = finalAnswerParts(state.messages, runStart);
 					const text = parts
 						.map((part) =>
 							part.content
@@ -196,11 +345,20 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					if (text.length > 0) {
 						writeRawStdout(`${text}\n`);
 					}
-					if (assistantMsg.stopReason === "length") {
+					if (lastMessage.stopReason === "length") {
 						console.error("Response was truncated: the model reached its output token limit.");
 						exitCode = 1;
 					}
 				}
+			}
+		}
+
+		if (shutdownRequested) {
+			if (shutdownError) {
+				console.error(shutdownError);
+			}
+			if (shutdownExitCode !== 0 && exitCode === 0) {
+				exitCode = shutdownExitCode;
 			}
 		}
 
