@@ -183,6 +183,12 @@ export async function startFixturePenfield(
 		}
 	});
 
+	// Keep idle sockets open well past undici's client keepAliveTimeout (4s) so a
+	// slow cold-start module import between PENpi's orient() and the adapter's first
+	// discovery POST never races Node's default 5s server keepAliveTimeout (ECONNRESET).
+	http.keepAliveTimeout = 60_000;
+	http.headersTimeout = 65_000;
+
 	await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
 	const port = (http.address() as AddressInfo).port;
 

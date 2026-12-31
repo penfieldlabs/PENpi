@@ -188,8 +188,8 @@ export const PENPI_ADAPTER_SETTINGS: Readonly<Record<string, unknown>> = Object.
  * its own, and hands it this config.
  *
  * The `penfield` entry is added here in memory rather than read back from disk:
- * the adapter takes this config once, at extension load, which on a clean profile
- * is before session_start has ever written the entry.
+ * the adapter takes this config once when installed on the first allowed
+ * `session_start`, so it does not depend on `mcp.json` already existing on disk.
  *
  * Never throws: a bad global file must not stop PENpi loading. Problems come back
  * as `warning` and the config falls back to the `penfield` entry alone. `imports`

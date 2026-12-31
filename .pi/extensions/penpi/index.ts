@@ -1048,11 +1048,9 @@ export function penpiCore(pi: ExtensionAPI, deps: PenpiDeps): void | Promise<voi
 		refreshGeneration++;
 
 		// Share auth with the conscious layer (pi-mcp-adapter) — one token, one auth.
-		// Publishing the JWT here is what makes the adapter's `lazy` entry work: it
-		// connects on first tool use (warm profile) or during its own session_start
-		// discovery (clean profile), both of which are after this point. An eager
-		// entry would instead be read at extension load, before any of this runs —
-		// see the race documented in mcp-config.ts.
+		// Publishing the JWT here before `ensureEmbeddedAdapter` installs the adapter on
+		// the first allowed `session_start` ensures `lazy`, `eager`, and `keep-alive`
+		// entries all see `PENFIELD_JWT` before any connection is attempted.
 		let activeToken: string | undefined;
 		try {
 			const wired = await wireConsciousLayer(cfg, c);

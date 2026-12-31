@@ -135,6 +135,10 @@ function redirectTo(fixture: FixturePenfield): Dispatcher {
 	const previous = getGlobalDispatcher();
 	setGlobalDispatcher(
 		new Agent({
+			// Keep client-side idle lifetime strictly below the fixture's 60s server
+			// keepAliveTimeout so undici never reuses a socket the server is closing.
+			keepAliveTimeout: 1_000,
+			keepAliveMaxTimeout: 2_000,
 			connect(_options, callback) {
 				const socket = net.connect(fixture.port, "127.0.0.1", () => callback(null, socket));
 				socket.on("error", callback);
@@ -367,10 +371,21 @@ async function expectPenpiAdapterDefaults(session: Session, fixture: FixturePenf
 	const semantic = JSON.stringify(await session.invoke("mcp", { search: "recall", searchMode: "semantic" }));
 	expect(semantic).toContain("Semantic search is turned off by settings.semanticSearch");
 	// A regex tool search goes through recheck (4.6.2 by PENpi's npm override, 0.6.0): a safe pattern finds the tool, a
-	// pattern with catastrophic backtracking is refused before it runs.
-	const regex = JSON.stringify(await session.invoke("mcp", { search: "^penfield_rec(all|ord)$", regex: true }));
+	// pattern with catastrophic backtracking is refused before it runs. pi-mcp-adapter bounds recheck's wall-clock
+	// attackTimeout/incubationTimeout to 50ms, so a cold Scala.js JIT invocation under parallel test CPU contention can
+	// fail closed with `rejected as unsafe (unknown)` on the first attempt; retrying immediately once warm proves
+	// recheck actually ran and classified the pattern rather than throwing.
+	const invokeRegexSearch = async (search: string): Promise<string> => {
+		let result = "";
+		for (let attempt = 0; attempt < 3; attempt++) {
+			result = JSON.stringify(await session.invoke("mcp", { search, regex: true }));
+			if (!result.includes("rejected as unsafe (unknown)")) return result;
+		}
+		return result;
+	};
+	const regex = await invokeRegexSearch("^penfield_rec(all|ord)$");
 	expect(regex).toContain("penfield_recall");
-	const unsafe = JSON.stringify(await session.invoke("mcp", { search: "^(a+)+$", regex: true }));
+	const unsafe = await invokeRegexSearch("^(a+)+$");
 	expect(unsafe, "recheck ran and judged the pattern, rather than failing").toContain(
 		"rejected as unsafe (vulnerable)",
 	);
