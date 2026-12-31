@@ -4629,7 +4629,8 @@ export class InteractiveMode {
 			console.error(this.shutdownError);
 		}
 
-		if (this.shutdownExitCode === 0) {
+		const exitCode = this.shutdownExitCode ?? 0;
+		if (exitCode === 0) {
 			const resumeCommand = formatResumeCommand(this.sessionManager);
 			if (resumeCommand) {
 				// Own line so the command can be selected with a triple-click (#12237).
@@ -4641,7 +4642,7 @@ export class InteractiveMode {
 		// dispose() only starts killing a running `!` command, which on Windows loses the race with
 		// exit. After the last await, so it also catches a shell spawned after the abort.
 		killTrackedDetachedChildren();
-		process.exit(this.shutdownExitCode);
+		process.exit(exitCode);
 	}
 
 	/**
