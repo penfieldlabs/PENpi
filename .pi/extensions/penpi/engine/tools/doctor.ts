@@ -210,7 +210,7 @@ export function installDoctor(core: EngineCore): void {
 	const refusal =
 		"context-engine: refusing to run because compaction.enabled is not false (Pi's default is true). " +
 		"With it on, Pi summarizes or drops context on its own paths before the engine is asked. " +
-		'Add "compaction": { "enabled": false } to ~/.pi/agent/settings.json and restart.';
+		'Set "compaction": { "enabled": false } in ~/.pi/agent/settings.json (and remove any trusted project .pi/settings.json override enabling compaction), then restart.';
 	core.refusal = refusal;
 
 	pi.on("input", (event, ctx) => {
