@@ -10,6 +10,7 @@ import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
+import type { SessionEntry } from "../core/session-manager.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
 import { toJsonEvent } from "./json-event.ts";
@@ -40,17 +41,34 @@ export interface PrintModeOptions {
  * Continuation parts are stitched together when an assistant message stopped at the
  * output limit ("length") and was immediately followed by a single continuation
  * follow-up (the context engine's hidden custom continuation message, or a queued
- * user message; ADR 0032). Any other step (such as tool results, retries, context
- * edits, or compaction) breaks the continuation chain so earlier tool narration or
- * omitted failed attempts are never included.
+ * user message; ADR 0032). If a continuation attempt hits a retryable/recoverable
+ * error that is then omitted for retry (`auto_retry_start` or a null `context_edit`
+ * targeting that failed attempt), the earlier valid continuation segments are
+ * preserved for the retry while keeping the error message as the terminal outcome
+ * if retries fail, are cancelled, or never run. Any other step (such as tool
+ * results, non-omission context edits, or compaction) breaks the continuation chain
+ * so earlier tool narration or pre-compaction segments are never mixed into the
+ * final answer.
  */
-class CurrentRunAnswerTracker {
+export class CurrentRunAnswerTracker {
 	private parts: AssistantMessage[] = [];
 	private continuationState: "none" | "after-length" | "ready" = "none";
+	private pendingErrorRecovery: {
+		errorMessage: AssistantMessage;
+		priorParts: AssistantMessage[];
+		omitted: boolean;
+	} | null = null;
+
+	private readonly getEntry?: (id: string) => SessionEntry | undefined;
+
+	constructor(getEntry?: (id: string) => SessionEntry | undefined) {
+		this.getEntry = getEntry;
+	}
 
 	reset(): void {
 		this.parts = [];
 		this.continuationState = "none";
+		this.pendingErrorRecovery = null;
 	}
 
 	onEvent(event: AgentSessionEvent): void {
@@ -58,8 +76,34 @@ class CurrentRunAnswerTracker {
 			const message = event.message;
 			if (message.role === "assistant") {
 				const assistantMsg = message as AssistantMessage;
-				if (this.continuationState === "ready") {
-					this.parts.push(assistantMsg);
+				const recoveredPriorParts = this.pendingErrorRecovery?.omitted
+					? this.pendingErrorRecovery.priorParts
+					: undefined;
+				const continuationPriorParts = this.continuationState === "ready" ? this.parts : recoveredPriorParts;
+
+				if (assistantMsg.stopReason === "error") {
+					this.pendingErrorRecovery =
+						continuationPriorParts && continuationPriorParts.length > 0
+							? {
+									errorMessage: assistantMsg,
+									priorParts: [...continuationPriorParts],
+									omitted: false,
+								}
+							: null;
+					this.parts = [assistantMsg];
+					this.continuationState = "none";
+					return;
+				}
+
+				this.pendingErrorRecovery = null;
+				if (assistantMsg.stopReason === "aborted") {
+					this.parts = [assistantMsg];
+					this.continuationState = "none";
+					return;
+				}
+
+				if (continuationPriorParts) {
+					this.parts = [...continuationPriorParts, assistantMsg];
 				} else {
 					this.parts = [assistantMsg];
 				}
@@ -69,6 +113,7 @@ class CurrentRunAnswerTracker {
 			if (message.role === "system") {
 				return;
 			}
+			this.pendingErrorRecovery = null;
 			const isContinuationFollowUp =
 				message.role === "user" ||
 				(message.role === "custom" && (message as { display?: boolean }).display === false);
@@ -76,19 +121,54 @@ class CurrentRunAnswerTracker {
 				isContinuationFollowUp && this.continuationState === "after-length" ? "ready" : "none";
 			return;
 		}
+		if (event.type === "auto_retry_start") {
+			if (this.pendingErrorRecovery) {
+				this.pendingErrorRecovery.omitted = true;
+			}
+			return;
+		}
+		if (event.type === "auto_retry_end") {
+			if (!event.success) {
+				this.pendingErrorRecovery = null;
+			}
+			return;
+		}
 		if (event.type === "entry_appended") {
 			const entry = event.entry;
 			if (entry.type === "custom_message") {
+				this.pendingErrorRecovery = null;
 				this.continuationState =
 					entry.display === false && this.continuationState === "after-length" ? "ready" : "none";
 				return;
 			}
-			if (entry.type === "context_edit" || entry.type === "compaction" || entry.type === "branch_summary") {
+			if (entry.type === "context_edit") {
+				if (entry.replacement === null && this.pendingErrorRecovery) {
+					const matchesPendingError =
+						this.getEntry === undefined
+							? true
+							: (() => {
+									const target = this.getEntry(entry.targetId);
+									return (
+										target?.type === "message" && target.message === this.pendingErrorRecovery.errorMessage
+									);
+								})();
+					if (matchesPendingError) {
+						this.pendingErrorRecovery.omitted = true;
+						return;
+					}
+				}
+				this.pendingErrorRecovery = null;
+				this.continuationState = "none";
+				return;
+			}
+			if (entry.type === "compaction" || entry.type === "branch_summary") {
+				this.pendingErrorRecovery = null;
 				this.continuationState = "none";
 			}
 			return;
 		}
 		if (event.type === "compaction_start" || event.type === "compaction_end") {
+			this.pendingErrorRecovery = null;
 			this.continuationState = "none";
 		}
 	}
@@ -108,8 +188,10 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 	let shutdownRequested = false;
 	let shutdownExitCode = 0;
 	let shutdownError: string | undefined;
-	const answerTracker = new CurrentRunAnswerTracker();
 	let session = runtimeHost.session;
+	const answerTracker = new CurrentRunAnswerTracker((id) =>
+		typeof session.sessionManager?.getEntry === "function" ? session.sessionManager.getEntry(id) : undefined,
+	);
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
 	let disposing: Promise<void> | undefined;
